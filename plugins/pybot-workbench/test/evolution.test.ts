@@ -119,6 +119,14 @@ class TempConvertTests(unittest.TestCase):
         self.assertTrue(cands and "37.78" in cands[0]["reply"])
 `;
 
+function extractSubmittedJudgeIds(prompt: string): string[] {
+  const ids: string[] = [];
+  for (const m of prompt.matchAll(/^\[([^\]]+)\]/gm)) {
+    ids.push(m[1]);
+  }
+  return ids;
+}
+
 describe("pybot Agent-driven self-evolution loop", () => {
   const dirs: string[] = [];
 
@@ -134,17 +142,16 @@ describe("pybot Agent-driven self-evolution loop", () => {
 
     const host = createScriptedHost(dir, (prompt) => {
       if (prompt.includes("You are an objective evaluator")) {
+        const ids = extractSubmittedJudgeIds(prompt);
         return JSON.stringify({
           summary: "Candidate accurately converts Celsius to Fahrenheit.",
-          scores: [
-            {
-              id: "repair-target",
-              baseline_score: 1,
-              candidate_score: 10,
-              winner: "candidate",
-              reason: "Exact conversion 98.6F",
-            },
-          ],
+          scores: ids.map((id) => ({
+            id,
+            baseline_score: 1,
+            candidate_score: 10,
+            winner: "candidate",
+            reason: "Exact temperature conversion",
+          })),
         });
       }
       return JSON.stringify({
@@ -215,24 +222,16 @@ describe("pybot Agent-driven self-evolution loop", () => {
 
     const host = createScriptedHost(dir, (prompt) => {
       if (prompt.includes("You are an objective evaluator")) {
+        const ids = extractSubmittedJudgeIds(prompt);
         return JSON.stringify({
           summary: "Candidate improves unit conversion",
-          scores: [
-            {
-              id: "unit-01",
-              baseline_score: 1,
-              candidate_score: 10,
-              winner: "candidate",
-              reason: "Correct 98.6",
-            },
-            {
-              id: "unit-02",
-              baseline_score: 1,
-              candidate_score: 10,
-              winner: "candidate",
-              reason: "Correct 37.78",
-            },
-          ],
+          scores: ids.map((id) => ({
+            id,
+            baseline_score: 1,
+            candidate_score: 10,
+            winner: "candidate",
+            reason: "Correct conversion",
+          })),
         });
       }
       authorCalls++;
@@ -306,5 +305,111 @@ describe("pybot Agent-driven self-evolution loop", () => {
     expect((greet.body as { entry: { reply: string } }).entry.reply).toContain(
       "你好",
     );
+  }, 30_000);
+
+  it("refuses to adopt candidate rules when LLM Judge omits submitted cases (partial verdict fail-closed)", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "pybot-evo-partial-judge-"));
+    dirs.push(dir);
+    let lastSubmittedCount = 0;
+
+    const host = createScriptedHost(dir, (prompt) => {
+      if (prompt.includes("You are an objective evaluator")) {
+        const ids = extractSubmittedJudgeIds(prompt);
+        lastSubmittedCount = ids.length;
+        // Simulate partial judge response: 3+ cases submitted, only 1 winning case returned
+        return JSON.stringify({
+          summary: "Only judged one case",
+          scores: [
+            {
+              id: ids[0],
+              baseline_score: 1,
+              candidate_score: 10,
+              winner: "candidate",
+              reason: "Only scored the first item",
+            },
+          ],
+        });
+      }
+      return JSON.stringify({
+        summary: "Added pure-Python temperature conversion rules",
+        files: [
+          { path: "modules/unit_convert.py", content: TEMP_CONVERT_MODULE },
+        ],
+        tests: [
+          { path: "tests/test_unit_convert.py", content: TEMP_CONVERT_TEST },
+        ],
+      });
+    });
+
+    const { api } = pkg.modules.Workbench.create({
+      use: { host },
+      effect: () => {},
+    });
+    await api.main.handle(req("GET", "/state"));
+
+    // Batch mode: 3 unit_convert cases sent, judge returns only 1 -> MUST reject and NOT promote
+    const batchLaunch = await api.main.handle(
+      req("POST", "/evolve/batch", {
+        body: {
+          rounds: 1,
+          batchSize: 3,
+          targetCategory: "unit_convert",
+          useJudge: true,
+        },
+      }),
+    );
+    expect(batchLaunch.status).toBe(202);
+    const batchJob = await waitForJob(
+      (r) => api.main.handle(r),
+      (batchLaunch.body as { jobId: string }).jobId,
+    );
+    expect(lastSubmittedCount).toBe(3);
+    expect(batchJob.status).toBe("done");
+    expect(batchJob.acceptedRounds).toBe(0);
+    const batchRounds = batchJob.rounds as {
+      accepted: boolean;
+      rejectReason: string | null;
+      judgeWinRate: number | null;
+    }[];
+    expect(batchRounds[0].accepted).toBe(false);
+    expect(batchRounds[0].judgeWinRate).toBeNull();
+    expect(batchRounds[0].rejectReason).toContain("missing");
+
+    // Candidate rule must NOT have been promoted into the active bot
+    const chatAfter = await api.main.handle(
+      req("POST", "/chat", { body: { text: "把 37 摄氏度换算成华氏度" } }),
+    );
+    const entryAfter = (
+      chatAfter.body as {
+        entry: { id: string; trace: { winner: { module: string } } };
+      }
+    ).entry;
+    expect(entryAfter.trace.winner.module).toBe("fallback");
+
+    // Repair mode: repair-target + changed eval cases (3 total) sent, judge returns only 1 -> MUST reject
+    const repairLaunch = await api.main.handle(
+      req("POST", "/evolve/repair", {
+        body: {
+          turnId: entryAfter.id,
+          feedback: "应该准确算出 37 摄氏度 = 98.6 华氏度",
+        },
+      }),
+    );
+    expect(repairLaunch.status).toBe(202);
+    const repairJob = await waitForJob(
+      (r) => api.main.handle(r),
+      (repairLaunch.body as { jobId: string }).jobId,
+    );
+    expect(lastSubmittedCount).toBe(3);
+    expect(repairJob.status).toBe("done");
+    expect(repairJob.acceptedRounds).toBe(0);
+    const repairRounds = repairJob.rounds as {
+      accepted: boolean;
+      rejectReason: string | null;
+      judgeWinRate: number | null;
+    }[];
+    expect(repairRounds[0].accepted).toBe(false);
+    expect(repairRounds[0].judgeWinRate).toBeNull();
+    expect(repairRounds[0].rejectReason).toContain("missing");
   }, 30_000);
 });

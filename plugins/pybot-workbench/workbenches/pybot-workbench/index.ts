@@ -31,9 +31,9 @@ import {
   buildRepairPrompt,
   createStarterBotFiles,
   formatEvolutionReportMd,
-  parseJudgeVerdict,
   parsePatchProposal,
   stripCommonArchivePrefix,
+  validateJudgeVerdict,
   writablePyPath,
 } from "./pybot.js";
 import type {
@@ -43,6 +43,7 @@ import type {
   EvalCaseResult,
   EvolutionRoundRecord,
   JudgeVerdict,
+  JudgeVerdictValidation,
   TestRunResult,
   TurnTrace,
 } from "./pybot.js";
@@ -575,20 +576,61 @@ export default {
             baseline_reply: string;
             candidate_reply: string;
           }[],
-        ): Promise<JudgeVerdict | null> {
-          if (pairs.length === 0) return null;
+        ): Promise<JudgeVerdictValidation> {
           const sample = pairs.slice(0, 12);
-          const judgePrompt = buildJudgePrompt(sample);
-          try {
-            const raw = await askAgentOnce(host, judgePrompt, isDisposed);
-            return parseJudgeVerdict(
-              raw,
-              sample.map((p) => p.id),
-            );
-          } catch (err) {
-            host.log(`[pybot-workbench] judge skipped: ${errMsg(err)}`);
-            return null;
+          const submittedIds = sample.map((p) => p.id);
+          if (submittedIds.length === 0) {
+            return {
+              ok: false,
+              reason: "No submitted case IDs provided for judge verification.",
+              expectedIds: [],
+              missingIds: [],
+              duplicateIds: [],
+              unexpectedIds: [],
+              invalidIds: [],
+            };
           }
+          const basePrompt = buildJudgePrompt(sample);
+          let lastValidation: JudgeVerdictValidation | null = null;
+          for (let attempt = 1; attempt <= 2; attempt++) {
+            const prompt =
+              attempt === 1
+                ? basePrompt
+                : `${basePrompt}\n\nPrevious attempt was rejected: ${lastValidation && !lastValidation.ok ? lastValidation.reason : "invalid response"}\nYou MUST return valid scores for EVERY submitted case ID exactly once: ${JSON.stringify(submittedIds)}.`;
+            try {
+              const raw = await askAgentOnce(host, prompt, isDisposed);
+              const checked = validateJudgeVerdict(raw, submittedIds);
+              if (checked.ok) return checked;
+              lastValidation = checked;
+              host.log(
+                `[pybot-workbench] judge attempt ${attempt} rejected: ${checked.reason}`,
+              );
+            } catch (err) {
+              const reason = `LLM Judge invocation failed: ${errMsg(err)}`;
+              host.log(`[pybot-workbench] ${reason}`);
+              return {
+                ok: false,
+                reason,
+                expectedIds: submittedIds,
+                missingIds: [...submittedIds],
+                duplicateIds: [],
+                unexpectedIds: [],
+                invalidIds: [],
+              };
+            }
+          }
+          return (
+            lastValidation ?? {
+              ok: false,
+              reason:
+                "LLM Judge did not return a complete, valid verdict for all submitted cases.",
+              expectedIds: submittedIds,
+              missingIds: [...submittedIds],
+              duplicateIds: [],
+              unexpectedIds: [],
+              invalidIds: [],
+            }
+          );
         }
 
         /** Execute one gated evolution iteration (Agent proposal -> AST gate -> unittest gate -> eval/judge -> atomic promote). */
@@ -860,28 +902,36 @@ export default {
           }
 
           let judge: JudgeVerdict | null = null;
+          let judgeError: string | null = null;
           if (opts.useJudge && judgePairs.length > 0) {
+            const submittedSample = judgePairs.slice(0, 12);
             await appendJobLog(
               opts.jobId,
-              `Round ${opts.roundNumber}: running LLM Judge on ${Math.min(judgePairs.length, 12)} changed/target case(s)`,
+              `Round ${opts.roundNumber}: running LLM Judge on ${submittedSample.length} submitted case(s): ${submittedSample.map((p) => p.id).join(", ")}`,
             );
-            judge = await runJudgeOnPairs(judgePairs);
+            const judgeCheck = await runJudgeOnPairs(submittedSample);
+            if (judgeCheck.ok) {
+              judge = judgeCheck.verdict;
+            } else {
+              judgeError = judgeCheck.reason;
+              await appendJobLog(
+                opts.jobId,
+                `Round ${opts.roundNumber}: LLM Judge completeness/validity gate failed: ${judgeCheck.reason}`,
+              );
+            }
           }
 
           // Acceptance decision:
           // - Zero test regression AND zero eval regression (already verified above).
-          // - In repair mode with useJudge=true, fail closed if Judge did not return a verdict.
+          // - Whenever LLM Judge is enabled and cases were submitted, fail closed unless a complete,
+          //   valid verdict covering every submitted case ID was received.
           // - In batch mode: require deterministic eval gain OR judge win rate > 0.5.
           const evalGain =
             stagedEval.deterministic_passed - beforeEval.deterministic_passed;
-          if (
-            opts.mode === "repair" &&
-            opts.useJudge &&
-            judgePairs.length > 0 &&
-            judge === null
-          ) {
+          if (opts.useJudge && judgePairs.length > 0 && judge === null) {
             return makeRejected(
-              "LLM Judge did not return a valid verdict for repair verification",
+              judgeError ||
+                "LLM Judge did not return a complete, valid verdict for all submitted cases",
             );
           }
           const judgePassed = judge === null ? true : judge.winRate >= 0.5;

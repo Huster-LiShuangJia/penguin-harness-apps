@@ -6,6 +6,7 @@ import {
   parseJudgeVerdict,
   parsePatchProposal,
   stripCommonArchivePrefix,
+  validateJudgeVerdict,
   writablePyPath,
 } from "../workbenches/pybot-workbench/pybot.js";
 import {
@@ -278,13 +279,128 @@ describe("pybot pure-Python runtime & AST gate", () => {
     expect(patch?.files.length).toBe(1);
     expect(patch?.rejectedPaths).toEqual([]);
 
-    // Judge deduplicates repeated case IDs (M5 regression)
-    const judge = parseJudgeVerdict(
+    // Judge rejects duplicate case IDs rather than silently accepting malformed lists
+    const dupCheck = validateJudgeVerdict(
       '{"summary":"better","scores":[{"id":"c1","baseline_score":2,"candidate_score":9,"winner":"candidate","reason":"accurate"},{"id":"c1","baseline_score":2,"candidate_score":9,"winner":"candidate","reason":"dup"}]}',
       ["c1"],
     );
-    expect(judge?.details.length).toBe(1);
-    expect(judge?.winRate).toBe(1);
-    expect(judge?.candidateWins).toBe(1);
+    expect(dupCheck.ok).toBe(false);
+    if (!dupCheck.ok) {
+      expect(dupCheck.duplicateIds).toEqual(["c1"]);
+    }
+    expect(
+      parseJudgeVerdict(
+        '{"summary":"better","scores":[{"id":"c1","baseline_score":2,"candidate_score":9,"winner":"candidate","reason":"accurate"},{"id":"c1","baseline_score":2,"candidate_score":9,"winner":"candidate","reason":"dup"}]}',
+        ["c1"],
+      ),
+    ).toBeNull();
+  });
+
+  it("requires complete, valid judge verdicts covering every submitted case ID before computing winRate", () => {
+    // Regression: 3 submitted cases, judge only returns 1 candidate win -> must NOT yield 100% win rate
+    const partialRaw = JSON.stringify({
+      summary: "Candidate won the first case",
+      scores: [
+        {
+          id: "c1",
+          baseline_score: 2,
+          candidate_score: 9,
+          winner: "candidate",
+          reason: "Accurate",
+        },
+      ],
+    });
+    expect(parseJudgeVerdict(partialRaw, ["c1", "c2", "c3"])).toBeNull();
+    const partialCheck = validateJudgeVerdict(partialRaw, ["c1", "c2", "c3"]);
+    expect(partialCheck.ok).toBe(false);
+    if (!partialCheck.ok) {
+      expect(partialCheck.missingIds).toEqual(["c2", "c3"]);
+      expect(partialCheck.reason).toContain("1/3");
+    }
+
+    // Unknown case ID substituted for a submitted ID must be rejected
+    const unknownRaw = JSON.stringify({
+      summary: "Substituted ID",
+      scores: [
+        {
+          id: "c1",
+          baseline_score: 2,
+          candidate_score: 9,
+          winner: "candidate",
+        },
+        {
+          id: "c2",
+          baseline_score: 2,
+          candidate_score: 9,
+          winner: "candidate",
+        },
+        {
+          id: "c99",
+          baseline_score: 2,
+          candidate_score: 9,
+          winner: "candidate",
+        },
+      ],
+    });
+    const unknownCheck = validateJudgeVerdict(unknownRaw, ["c1", "c2", "c3"]);
+    expect(unknownCheck.ok).toBe(false);
+    if (!unknownCheck.ok) {
+      expect(unknownCheck.missingIds).toEqual(["c3"]);
+      expect(unknownCheck.unexpectedIds).toEqual(["c99"]);
+    }
+
+    // Invalid winner value or score-vs-winner contradiction must be rejected
+    const badWinnerRaw = JSON.stringify({
+      summary: "Bad winner",
+      scores: [
+        {
+          id: "c1",
+          baseline_score: 9,
+          candidate_score: 1,
+          winner: "candidate",
+        },
+      ],
+    });
+    expect(parseJudgeVerdict(badWinnerRaw, ["c1"])).toBeNull();
+
+    const missingWinnerRaw = JSON.stringify({
+      summary: "Invalid winner label",
+      scores: [
+        { id: "c1", baseline_score: 2, candidate_score: 9, winner: "unknown" },
+      ],
+    });
+    expect(parseJudgeVerdict(missingWinnerRaw, ["c1"])).toBeNull();
+
+    // Empty submitted case list must be rejected
+    expect(parseJudgeVerdict(partialRaw, [])).toBeNull();
+
+    // Complete and valid 3/3 verdict computes exact win rate over all 3 submitted cases
+    const completeRaw = JSON.stringify({
+      summary: "Candidate won 2 of 3 submitted cases",
+      scores: [
+        { id: "c3", baseline_score: 8, candidate_score: 5, winner: "baseline" },
+        {
+          id: "c1",
+          baseline_score: 2,
+          candidate_score: 9,
+          winner: "candidate",
+        },
+        {
+          id: "c2",
+          baseline_score: 3,
+          candidate_score: 8,
+          winner: "candidate",
+        },
+      ],
+    });
+    const okVerdict = parseJudgeVerdict(completeRaw, ["c1", "c2", "c3"]);
+    expect(okVerdict).not.toBeNull();
+    expect(okVerdict?.expectedCount).toBe(3);
+    expect(okVerdict?.scoredCount).toBe(3);
+    expect(okVerdict?.candidateWins).toBe(2);
+    expect(okVerdict?.baselineWins).toBe(1);
+    expect(okVerdict?.ties).toBe(0);
+    expect(okVerdict?.winRate).toBe(0.6667);
+    expect(okVerdict?.details.map((d) => d.id)).toEqual(["c1", "c2", "c3"]);
   });
 });

@@ -129,6 +129,8 @@ export type JudgeVerdict = {
   candidateWins: number;
   baselineWins: number;
   ties: number;
+  expectedCount: number;
+  scoredCount: number;
   summary: string;
   details: {
     id: string;
@@ -138,6 +140,18 @@ export type JudgeVerdict = {
     reason: string;
   }[];
 };
+
+export type JudgeVerdictValidation =
+  | { ok: true; verdict: JudgeVerdict }
+  | {
+      ok: false;
+      reason: string;
+      expectedIds: string[];
+      missingIds: string[];
+      duplicateIds: string[];
+      unexpectedIds: string[];
+      invalidIds: string[];
+    };
 
 const WINDOWS_RESERVED_NAMES = new Set([
   "CON",
@@ -365,13 +379,41 @@ export function parsePatchProposal(raw: string): AgentPatchProposal | null {
   return { summary, files, tests, rejectedPaths };
 }
 
-export function parseJudgeVerdict(
+export function validateJudgeVerdict(
   raw: string,
   caseIds: readonly string[],
-): JudgeVerdict | null {
+): JudgeVerdictValidation {
+  const expectedIds: string[] = [];
+  const expectedSet = new Set<string>();
+  for (const rawId of caseIds) {
+    const clean = typeof rawId === "string" ? rawId.trim() : "";
+    if (!clean || expectedSet.has(clean)) continue;
+    expectedSet.add(clean);
+    expectedIds.push(clean);
+  }
+  if (expectedIds.length === 0) {
+    return {
+      ok: false,
+      reason: "No submitted case IDs provided for judge verification.",
+      expectedIds: [],
+      missingIds: [],
+      duplicateIds: [],
+      unexpectedIds: [],
+      invalidIds: [],
+    };
+  }
+
   const parsed = extractJsonObject(raw);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return null;
+    return {
+      ok: false,
+      reason: "Judge response did not contain a valid JSON object.",
+      expectedIds,
+      missingIds: [...expectedIds],
+      duplicateIds: [],
+      unexpectedIds: [],
+      invalidIds: [],
+    };
   }
   const obj = parsed as Record<string, unknown>;
   const rawList = Array.isArray(obj.scores)
@@ -379,57 +421,151 @@ export function parseJudgeVerdict(
     : Array.isArray(obj.results)
       ? obj.results
       : null;
-  if (!rawList || rawList.length === 0) return null;
+  if (!rawList || rawList.length === 0) {
+    return {
+      ok: false,
+      reason: "Judge response did not contain a non-empty scores array.",
+      expectedIds,
+      missingIds: [...expectedIds],
+      duplicateIds: [],
+      unexpectedIds: [],
+      invalidIds: [],
+    };
+  }
 
-  const allowed = new Set(caseIds);
-  const seen = new Set<string>();
-  const details: JudgeVerdict["details"] = [];
-  let candidateWins = 0;
-  let baselineWins = 0;
-  let ties = 0;
+  const byId = new Map<string, JudgeVerdict["details"][number]>();
+  const duplicateIds: string[] = [];
+  const unexpectedIds: string[] = [];
+  const invalidIds: string[] = [];
 
-  for (const item of rawList) {
-    if (!item || typeof item !== "object") continue;
-    const rec = item as Record<string, unknown>;
-    const id = typeof rec.id === "string" ? rec.id : "";
-    if (!id || seen.has(id) || (allowed.size > 0 && !allowed.has(id))) continue;
-    seen.add(id);
-    const bScore = Number(rec.baseline_score ?? 0);
-    const cScore = Number(rec.candidate_score ?? 0);
-    let winner: "candidate" | "baseline" | "tie" = "tie";
-    if (
-      rec.winner === "candidate" ||
-      rec.winner === "baseline" ||
-      rec.winner === "tie"
-    ) {
-      winner = rec.winner;
-    } else if (cScore > bScore) {
-      winner = "candidate";
-    } else if (bScore > cScore) {
-      winner = "baseline";
+  for (let idx = 0; idx < rawList.length; idx++) {
+    const item = rawList[idx];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      invalidIds.push(`#${idx}`);
+      continue;
     }
-    if (winner === "candidate") candidateWins++;
-    else if (winner === "baseline") baselineWins++;
-    else ties++;
-    details.push({
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    if (!id) {
+      invalidIds.push(`#${idx}`);
+      continue;
+    }
+    if (!expectedSet.has(id)) {
+      unexpectedIds.push(id);
+      continue;
+    }
+    if (byId.has(id)) {
+      duplicateIds.push(id);
+      continue;
+    }
+
+    const bScore = rec.baseline_score;
+    const cScore = rec.candidate_score;
+    const validScores =
+      typeof bScore === "number" &&
+      Number.isFinite(bScore) &&
+      bScore >= 0 &&
+      bScore <= 10 &&
+      typeof cScore === "number" &&
+      Number.isFinite(cScore) &&
+      cScore >= 0 &&
+      cScore <= 10;
+
+    const winner = rec.winner;
+    const validWinner =
+      winner === "candidate" || winner === "baseline" || winner === "tie";
+    if (!validScores || !validWinner) {
+      invalidIds.push(id);
+      continue;
+    }
+    // Reject contradictory score vs winner declarations
+    if (
+      (winner === "candidate" && cScore < bScore) ||
+      (winner === "baseline" && bScore < cScore)
+    ) {
+      invalidIds.push(id);
+      continue;
+    }
+
+    byId.set(id, {
       id,
       winner,
-      baseline_score: Number.isFinite(bScore) ? bScore : 0,
-      candidate_score: Number.isFinite(cScore) ? cScore : 0,
+      baseline_score: bScore,
+      candidate_score: cScore,
       reason: typeof rec.reason === "string" ? rec.reason.slice(0, 300) : "",
     });
   }
 
-  if (details.length === 0) return null;
+  const missingIds = expectedIds.filter((id) => !byId.has(id));
+  if (
+    missingIds.length > 0 ||
+    duplicateIds.length > 0 ||
+    unexpectedIds.length > 0 ||
+    invalidIds.length > 0
+  ) {
+    const problems: string[] = [];
+    if (missingIds.length > 0) {
+      problems.push(`missing [${missingIds.join(", ")}]`);
+    }
+    if (duplicateIds.length > 0) {
+      problems.push(`duplicate [${duplicateIds.join(", ")}]`);
+    }
+    if (unexpectedIds.length > 0) {
+      problems.push(`unexpected [${unexpectedIds.join(", ")}]`);
+    }
+    if (invalidIds.length > 0) {
+      problems.push(`invalid [${invalidIds.join(", ")}]`);
+    }
+    return {
+      ok: false,
+      reason: `Incomplete or invalid judge verdict (${byId.size}/${expectedIds.length} valid submitted cases): ${problems.join("; ")}.`,
+      expectedIds,
+      missingIds,
+      duplicateIds,
+      unexpectedIds,
+      invalidIds,
+    };
+  }
+
+  const details = expectedIds.map((id) => byId.get(id)!);
+  let candidateWins = 0;
+  let baselineWins = 0;
+  let ties = 0;
+  for (const d of details) {
+    if (d.winner === "candidate") candidateWins++;
+    else if (d.winner === "baseline") baselineWins++;
+    else ties++;
+  }
+
   const winRate = Number(
-    ((candidateWins + 0.5 * ties) / details.length).toFixed(4),
+    ((candidateWins + 0.5 * ties) / expectedIds.length).toFixed(4),
   );
   const summary =
     typeof obj.summary === "string" && obj.summary.trim()
       ? obj.summary.trim().slice(0, 400)
-      : `Candidate wins ${candidateWins}, ties ${ties}, baseline wins ${baselineWins} over ${details.length} cases.`;
+      : `Candidate wins ${candidateWins}, ties ${ties}, baseline wins ${baselineWins} over ${expectedIds.length} submitted cases.`;
 
-  return { winRate, candidateWins, baselineWins, ties, summary, details };
+  return {
+    ok: true,
+    verdict: {
+      winRate,
+      candidateWins,
+      baselineWins,
+      ties,
+      expectedCount: expectedIds.length,
+      scoredCount: details.length,
+      summary,
+      details,
+    },
+  };
+}
+
+export function parseJudgeVerdict(
+  raw: string,
+  caseIds: readonly string[],
+): JudgeVerdict | null {
+  const checked = validateJudgeVerdict(raw, caseIds);
+  return checked.ok ? checked.verdict : null;
 }
 
 /** Minimal bilingual pure-Python starter bot implementing PyBot's 3-phase modular architecture. */
@@ -1123,9 +1259,11 @@ export function buildJudgePrompt(
     )
     .join("\n\n");
 
+  const submittedIds = pairs.map((p) => p.id);
   return [
     "You are an objective evaluator comparing two pure-Python rule-based chatbot versions (Baseline vs Candidate) on dialogue prompts.",
     "Do NOT call any tools. Score each reply from 0 to 10 for correctness, helpfulness, language match, and honesty, then decide winner ('candidate', 'baseline', or 'tie').",
+    `You MUST return exactly ${submittedIds.length} score entries matching EVERY submitted case ID exactly once (no omissions, no duplicates, no extra IDs): ${JSON.stringify(submittedIds)}.`,
     "",
     rows,
     "",
