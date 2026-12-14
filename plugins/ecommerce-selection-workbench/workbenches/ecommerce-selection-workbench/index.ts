@@ -658,6 +658,25 @@ export function createWorkbenchHandler(
               `ecommerce-strategy-report-${report.id}.json`,
             );
           }
+          const bindingLines = (report.traceability.evidenceBindings ?? []).map(
+            (b) => {
+              const revStr = [
+                b.reviews.length > 0 ? `own=[${b.reviews.join(", ")}]` : "",
+                b.competitorReviews.length > 0
+                  ? `competitor-contrast=[${b.competitorReviews.join(", ")}]`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" ");
+              const metricStr = b.claimedMetrics
+                .map(
+                  (m) =>
+                    `${m.metric}:${m.claimed}${m.verified ? "✓" : `≠${m.expected}`}`,
+                )
+                .join(", ");
+              return `- [${b.verified ? "VERIFIED" : "REVIEW"}] \`${b.skuId}\` (${b.location})${revStr ? ` ${revStr}` : ""}${metricStr ? ` metrics=[${metricStr}]` : ""}${b.issues.length > 0 ? ` — ${b.issues.join(" | ")}` : ""}`;
+            },
+          );
           const md = [
             `# ${report.title}`,
             "",
@@ -669,8 +688,11 @@ export function createWorkbenchHandler(
             "## Traceability Verification Ledger",
             ...report.traceability.citations.map(
               (c) =>
-                `- [${c.verified ? "VERIFIED" : "UNVERIFIED"}] \`${c.token}\` (${c.kind}): ${c.detail}`,
+                `- [${c.verified ? "VERIFIED" : "UNVERIFIED"}] \`${c.token}\` (${c.kind}${c.sourceType ? `/${c.sourceType}` : ""}${c.productId ? ` -> ${c.productId}` : ""}): ${c.detail}`,
             ),
+            ...(bindingLines.length > 0
+              ? ["", "### Per-SKU Evidence Bindings", ...bindingLines]
+              : []),
             "",
           ].join("\n");
           return textResponse(

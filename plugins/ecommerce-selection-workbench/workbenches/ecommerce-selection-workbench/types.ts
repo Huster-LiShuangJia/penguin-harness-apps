@@ -222,12 +222,31 @@ export interface CitationItem {
   kind: "sku" | "review";
   verified: boolean;
   detail: string;
+  productId?: string;
+  sourceType?: ReviewSourceType;
 }
 
 export interface MetricAuditItem {
   label: string;
   expected: string;
   foundInReport: boolean;
+}
+
+export interface ClaimedMetricCheck {
+  metric: string;
+  claimed: string;
+  expected: string;
+  verified: boolean;
+}
+
+export interface RecommendationBindingCheck {
+  skuId: string;
+  location: string;
+  reviews: string[];
+  competitorReviews: string[];
+  claimedMetrics: ClaimedMetricCheck[];
+  verified: boolean;
+  issues: string[];
 }
 
 export interface ReportTraceabilityAudit {
@@ -238,6 +257,7 @@ export interface ReportTraceabilityAudit {
   verifiedReviewCount: number;
   citations: CitationItem[];
   metricChecks: MetricAuditItem[];
+  evidenceBindings?: RecommendationBindingCheck[];
   scorePct: number;
   summary: string;
 }

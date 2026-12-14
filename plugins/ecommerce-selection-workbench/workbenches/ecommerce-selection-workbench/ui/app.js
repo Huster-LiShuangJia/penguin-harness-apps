@@ -782,10 +782,15 @@ function renderReportTab() {
         <div class="pill-list">
           ${activeReport.traceability.citations
             .slice(0, citationCap)
-            .map(
-              (c) =>
-                `<span class="pill ${c.verified ? "pill-ok" : "pill-bad"}" title="${esc(c.detail)}">${esc(c.token)}</span>`,
-            )
+            .map((c) => {
+              const tag =
+                c.kind === "review" && c.sourceType === "competitor"
+                  ? ` (${state.lang === "zh" ? "竞品对照" : "contrast"}→${c.productId || "?"})`
+                  : c.kind === "review" && c.productId
+                    ? ` (${c.productId})`
+                    : "";
+              return `<span class="pill ${c.verified ? "pill-ok" : "pill-bad"}" title="${esc(c.detail)}">${c.verified ? "✓" : "✗"} ${esc(c.token)}${esc(tag)}</span>`;
+            })
             .join("")}
           ${
             hiddenCitations > 0
@@ -793,6 +798,25 @@ function renderReportTab() {
               : ""
           }
         </div>
+        ${
+          (activeReport.traceability.evidenceBindings || []).some(
+            (b) => !b.verified,
+          )
+            ? `<div style="margin-top:8px;font-size:12px;color:#b42318">
+                <strong>${esc(state.lang === "zh" ? "待复核证据绑定明细：" : "Flagged SKU Evidence Bindings:")}</strong>
+                <ul style="margin:4px 0 0 18px;padding:0">
+                  ${activeReport.traceability.evidenceBindings
+                    .filter((b) => !b.verified)
+                    .slice(0, 8)
+                    .map(
+                      (b) =>
+                        `<li><code>${esc(b.skuId)}</code> (${esc(b.location)}): ${esc(b.issues.join(" ; "))}</li>`,
+                    )
+                    .join("")}
+                </ul>
+              </div>`
+            : ""
+        }
       </div>`
     : "";
 
