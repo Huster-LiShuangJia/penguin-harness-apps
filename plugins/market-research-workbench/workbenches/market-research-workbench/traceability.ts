@@ -3,6 +3,7 @@ import type {
   TraceabilityAudit,
   TraceabilityCitationCheck,
   TraceabilityMetricCheck,
+  TradeFill,
 } from "./types.js";
 
 function fmtPct(v: number, digits = 2): string {
@@ -134,15 +135,436 @@ export function buildLedgerContext(bt: BacktestResult): string {
       side: t.side,
       fillBasis: t.fillBasis,
       rawPrice: t.rawPrice,
+      netPrice: Number(t.netPrice.toFixed(4)),
     })),
   };
   return JSON.stringify(payload, null, 2);
 }
 
+interface TradeClaimOccurrence {
+  tradeId: string;
+  span: string;
+  tableCells?: { headers: string[]; cells: string[] };
+}
+
+const TRADE_ID_RE = /\bT-\d{2,}\b/g;
+
+function splitMarkdownTableRow(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
+  return trimmed.split("|").map((c) => c.trim());
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes("-")) return false;
+  return /^\|?[\s:|-]+\|?$/.test(trimmed);
+}
+
+function isTableRowLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return false;
+  return trimmed.startsWith("|") || (trimmed.match(/\|/g)?.length ?? 0) >= 2;
+}
+
+function collectTradeOccurrences(markdown: string): TradeClaimOccurrence[] {
+  const lines = markdown.split(/\r?\n/);
+  const out: TradeClaimOccurrence[] = [];
+  let activeHeaders: string[] | null = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (isTableRowLine(line)) {
+      if (isTableSeparatorLine(line)) continue;
+      if (i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+        activeHeaders = splitMarkdownTableRow(line);
+        continue;
+      }
+      const matches = [...line.matchAll(TRADE_ID_RE)];
+      if (matches.length === 0) continue;
+      const cells = splitMarkdownTableRow(line);
+      if (matches.length === 1) {
+        out.push({
+          tradeId: matches[0][0],
+          span: line,
+          tableCells:
+            activeHeaders && activeHeaders.length === cells.length
+              ? { headers: activeHeaders, cells }
+              : undefined,
+        });
+      } else {
+        for (const cell of cells) {
+          for (const cm of cell.matchAll(TRADE_ID_RE)) {
+            out.push({ tradeId: cm[0], span: cell });
+          }
+        }
+      }
+      continue;
+    }
+
+    activeHeaders = null;
+    if (!TRADE_ID_RE.test(line)) {
+      TRADE_ID_RE.lastIndex = 0;
+      continue;
+    }
+    TRADE_ID_RE.lastIndex = 0;
+
+    // Split line into sentences on strong terminators (not commas so single-trade comma clauses stay intact)
+    const sentences = line
+      .split(/(?<=[。；;!！?？])|(?<=\S)\.\s+(?=[A-Z\u4e00-\u9fff])/)
+      .filter((s) => s.length > 0);
+
+    for (const sentence of sentences) {
+      const matches = [...sentence.matchAll(TRADE_ID_RE)];
+      if (matches.length === 0) continue;
+
+      if (matches.length === 1) {
+        let span = sentence;
+        // Support multi-line single-trade bullet cards (e.g. "### T-001" followed by "- 方向：卖出 / - 价格：99元")
+        const isSingleTradeCardHeader =
+          !/\bH-\d{2,}\b/.test(line) &&
+          sentences.length === 1 &&
+          /^(?:#{1,4}\s+|[-*]\s+|\d+\.\s+)?(?:\*\*)?[^。\n]{0,40}\bT-\d{2,}\b/.test(
+            line.trim(),
+          );
+        if (isSingleTradeCardHeader) {
+          const extra: string[] = [];
+          for (let j = i + 1; j < Math.min(lines.length, i + 7); j++) {
+            const next = lines[j];
+            if (!next.trim() || /^#{1,4}\s+/.test(next.trim())) break;
+            if (/\b(?:T|H|S)-\d{2,}\b/.test(next)) break;
+            if (
+              /^\s*(?:[-*]|\d+\.)\s+.*(?:方向|买卖|成交|日期|时间|价格|买价|卖价|side|direction|date|price)/i.test(
+                next,
+              )
+            ) {
+              extra.push(next.trim());
+            } else {
+              break;
+            }
+          }
+          if (extra.length > 0) {
+            span = `${span} ; ${extra.join(" ; ")}`;
+          }
+        }
+        out.push({ tradeId: matches[0][0], span });
+      } else {
+        // Partition multi-trade sentences at the strongest delimiter between adjacent trade IDs
+        const boundaries: number[] = [0];
+        for (let k = 0; k < matches.length - 1; k++) {
+          const leftEnd = (matches[k].index ?? 0) + matches[k][0].length;
+          const rightStart = matches[k + 1].index ?? leftEnd;
+          const gap = sentence.slice(leftEnd, rightStart);
+          const delimMatch =
+            /([/／]|->|→|[，,]|[至到]|\bto\b|[、]|[与和及]|\band\b)/i.exec(gap);
+          const splitAt = delimMatch
+            ? leftEnd + delimMatch.index
+            : leftEnd + Math.floor(gap.length / 2);
+          boundaries.push(splitAt);
+        }
+        boundaries.push(sentence.length);
+
+        for (let k = 0; k < matches.length; k++) {
+          const slice = sentence.slice(boundaries[k], boundaries[k + 1]).trim();
+          out.push({ tradeId: matches[k][0], span: slice });
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
+function normalizeIsoDate(y: string, m: string, d: string): string {
+  return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+}
+
+function extractDatesWithSignalFlag(
+  span: string,
+): Array<{ date: string; isSignalDate: boolean; index: number }> {
+  const results: Array<{ date: string; isSignalDate: boolean; index: number }> =
+    [];
+  const checkSignalContext = (start: number, end: number): boolean => {
+    const before = span.slice(Math.max(0, start - 14), start);
+    const after = span.slice(end, Math.min(span.length, end + 14));
+    const near = `${before} ${after}`;
+    const hasSignalCue =
+      /(?:信号日|信号日期|信号确认|signal\s*date|signal\b)/i.test(near);
+    const hasFillCue =
+      /(?:成交日|成交日期|fill\s*date|成交|买入|卖出|入场|离场)/i.test(near);
+    return hasSignalCue && !hasFillCue;
+  };
+
+  for (const m of span.matchAll(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/g)) {
+    const idx = m.index ?? 0;
+    results.push({
+      date: normalizeIsoDate(m[1], m[2], m[3]),
+      isSignalDate: checkSignalContext(idx, idx + m[0].length),
+      index: idx,
+    });
+  }
+  for (const m of span.matchAll(
+    /((?:19|20)\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/g,
+  )) {
+    const idx = m.index ?? 0;
+    results.push({
+      date: normalizeIsoDate(m[1], m[2], m[3]),
+      isSignalDate: checkSignalContext(idx, idx + m[0].length),
+      index: idx,
+    });
+  }
+  return results.sort((a, b) => a.index - b.index);
+}
+
+function extractClaimedSide(
+  span: string,
+  tradeId: string,
+): "BUY" | "SELL" | null {
+  const buyRe =
+    /买入|买进|开仓|建仓|入场|做多|\bBUY\b|\bBOUGHT\b|\bLONG\s+ENTRY\b|\bENTRY\b/gi;
+  const sellRe =
+    /卖出|卖掉|平仓|清仓|离场|出场|止损卖出|止盈卖出|\bSELL\b|\bSOLD\b|\bEXIT\b/gi;
+
+  const hits: Array<{ side: "BUY" | "SELL"; index: number }> = [];
+  for (const m of span.matchAll(buyRe)) {
+    hits.push({ side: "BUY", index: m.index ?? 0 });
+  }
+  for (const m of span.matchAll(sellRe)) {
+    hits.push({ side: "SELL", index: m.index ?? 0 });
+  }
+  if (hits.length === 0) return null;
+  const distinct = new Set(hits.map((h) => h.side));
+  if (distinct.size === 1) return hits[0].side;
+
+  // If both buy & sell cues appear in one span, pick the cue closest to the trade ID
+  const idIdx = span.indexOf(tradeId);
+  if (idIdx < 0) return null;
+  hits.sort((a, b) => Math.abs(a.index - idIdx) - Math.abs(b.index - idIdx));
+  return hits[0].side;
+}
+
+function extractClaimedPrices(
+  span: string,
+  tradeId: string,
+  tableCells?: { headers: string[]; cells: string[] },
+): number[] {
+  const prices: number[] = [];
+  const pushNum = (raw: string): void => {
+    const n = Number(raw.replace(/,/g, ""));
+    if (Number.isFinite(n) && n > 0) prices.push(n);
+  };
+
+  // Mask dates, IDs, percentages, and T+1 so they cannot be confused with prices
+  const masked = span
+    .replace(/\b(?:19|20)\d{2}-\d{2}-\d{2}\b/g, " [DATE] ")
+    .replace(/(?:19|20)\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日/g, " [DATE] ")
+    .replace(/\b[THS]-\d{2,}\b/g, " [ID] ")
+    .replace(/[+-]?\d+(?:\.\d+)?\s*%/g, " [PCT] ")
+    .replace(/\bT\+\d+\b/gi, " [TPLUS] ");
+
+  const nonPricePrefixRe =
+    /(?:资金|本金|初始资金|权益|市值|成本|费用|手续费|佣金|滑点|盈利|亏损|浮盈|浮亏|金额|净值|capital|equity|cost|fee|commission|slippage|pnl|nav)\s*(?:为|是|:|：|=|约|约为)?\s*$/i;
+
+  const isExcludedPrefix = (idx: number): boolean => {
+    const prefix = masked.slice(Math.max(0, idx - 24), idx);
+    return nonPricePrefixRe.test(prefix);
+  };
+
+  // 1. Currency-suffixed numbers (e.g. "99元", "99元卖出", "99.50 元", "10.00 RMB", "3200.5点")
+  for (const m of masked.matchAll(
+    /(?<![\d.,])(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:元|块|点|(?:RMB|CNY|USD|HKD)\b)/gi,
+  )) {
+    const idx = m.index ?? 0;
+    if (!isExcludedPrefix(idx)) pushNum(m[1]);
+  }
+
+  // 2. Currency-prefixed numbers (e.g. "¥99", "$99.5", "RMB 99")
+  for (const m of masked.matchAll(
+    /(?:[¥￥$]|\b(?:RMB|CNY|USD|HKD)\s*)(\d+(?:,\d{3})*(?:\.\d+)?)(?![\d.%])/gi,
+  )) {
+    const idx = m.index ?? 0;
+    if (!isExcludedPrefix(idx)) pushNum(m[1]);
+  }
+
+  // 3. Explicit price-keyword labeled numbers (e.g. "成交价 99", "price=99", "raw=99.00")
+  for (const m of masked.matchAll(
+    /(?:成交价格|成交价|价格|买价|卖价|买入价|卖出价|入场价|离场价|开盘价|收盘价|均价|净价|裸价|\bfill\s*price\b|\bentry\s*price\b|\bexit\s*price\b|\braw\s*price\b|\bnet\s*price\b|\bprice\b|\braw\b|\bnet\b)\s*(?:为|是|:|：|=|约|约为)?\s*[¥￥$]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)(?!\s*(?:%|‰|bps|天|日|年|月|股|份|笔|次|手))/gi,
+  )) {
+    pushNum(m[1]);
+  }
+
+  // 4. Preposition price cues ("以 99 卖出", "按 99.5 成交", "@ 99.00", "at 99.00")
+  for (const m of masked.matchAll(
+    /(?:以|按|@|\bat\b)\s*[¥￥$]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)(?!\s*(?:%|‰|bps|天|日|年|月|股|份|笔|次|手|小时|分钟|d\b))/gi,
+  )) {
+    const idx = m.index ?? 0;
+    if (!isExcludedPrefix(idx)) pushNum(m[1]);
+  }
+
+  // 4b. Bare price immediately before trade action verb ("T-001 99 卖出", "99.50 买入")
+  for (const m of masked.matchAll(
+    /(?<![\d.,A-Za-z-])(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:买入|买进|卖出|卖掉|成交|开仓|平仓)/g,
+  )) {
+    const idx = m.index ?? 0;
+    if (!isExcludedPrefix(idx)) pushNum(m[1]);
+  }
+
+  // 5. Parenthetical directly attached to tradeId (e.g. "T-001 (SELL, 2020-01-03, 99.00)")
+  const parenRe = new RegExp(
+    `\\b${tradeId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*[（(]([^）)]{1,90})[）)]`,
+  );
+  const pm = parenRe.exec(span);
+  if (pm) {
+    const inner = pm[1]
+      .replace(/\b(?:19|20)\d{2}-\d{2}-\d{2}\b/g, " ")
+      .replace(/(?:19|20)\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日/g, " ")
+      .replace(/[+-]?\d+(?:\.\d+)?\s*%/g, " ")
+      .replace(/\bT\+\d+\b/gi, " ")
+      .replace(/\d+(?:\.\d+)?\s*(?:天|日|股|份|笔|次|手|bps|d\b)/gi, " ");
+    for (const nm of inner.matchAll(
+      /(?<![\d.,A-Za-z-])(\d+(?:,\d{3})*(?:\.\d+)?)(?![\d.,A-Za-z%])/g,
+    )) {
+      const val = Number(nm[1].replace(/,/g, ""));
+      if (Number.isFinite(val) && val > 0) prices.push(val);
+    }
+  }
+
+  // 6. Markdown table price column (handles bare numbers like "| T-001 | SELL | 2020-01-03 | 99 |")
+  if (tableCells) {
+    for (let c = 0; c < tableCells.headers.length; c++) {
+      const h = tableCells.headers[c];
+      if (
+        /(?:价|price|raw|net)/i.test(h) &&
+        !/(?:成本|费用|金额|净值|收益|capital|equity|cost|fee|return|nav|bps|股|share)/i.test(
+          h,
+        )
+      ) {
+        const cellVal = tableCells.cells[c].replace(/[¥￥$,元块点\s]/g, "");
+        if (/^\d+(?:\.\d+)?$/.test(cellVal)) {
+          pushNum(cellVal);
+        }
+      }
+    }
+  }
+
+  return prices;
+}
+
+function verifyTradeOccurrence(
+  occ: TradeClaimOccurrence,
+  trade: TradeFill,
+): string[] {
+  const issues: string[] = [];
+
+  // 1. Check direction (BUY vs SELL)
+  let claimedSide = extractClaimedSide(occ.span, trade.id);
+  if (!claimedSide && occ.tableCells) {
+    for (let c = 0; c < occ.tableCells.headers.length; c++) {
+      if (
+        /(?:方向|买卖|类型|side|action|direction)/i.test(
+          occ.tableCells.headers[c],
+        )
+      ) {
+        claimedSide = extractClaimedSide(occ.tableCells.cells[c], trade.id);
+        if (claimedSide) break;
+      }
+    }
+  }
+  if (claimedSide && claimedSide !== trade.side) {
+    issues.push(`direction claimed ${claimedSide} (ledger is ${trade.side})`);
+  }
+
+  // 2. Check fill date (and explicit signal date if present)
+  let checkedViaTableDate = false;
+  if (occ.tableCells) {
+    for (let c = 0; c < occ.tableCells.headers.length; c++) {
+      const h = occ.tableCells.headers[c];
+      const cellDates = extractDatesWithSignalFlag(occ.tableCells.cells[c]);
+      if (cellDates.length === 0) continue;
+      if (/(?:信号日|信号日期|signal\s*date)/i.test(h)) {
+        checkedViaTableDate = true;
+        for (const d of cellDates) {
+          if (d.date !== trade.signalDate) {
+            issues.push(
+              `signal date claimed ${d.date} (ledger is ${trade.signalDate})`,
+            );
+          }
+        }
+      } else if (
+        /(?:成交日|成交日期|交易日|日期|fill\s*date|trade\s*date|date)/i.test(h)
+      ) {
+        checkedViaTableDate = true;
+        for (const d of cellDates) {
+          if (d.date !== trade.fillDate) {
+            issues.push(
+              `fill date claimed ${d.date} (ledger is ${trade.fillDate})`,
+            );
+          }
+        }
+      }
+    }
+  }
+  if (!checkedViaTableDate) {
+    const dates = extractDatesWithSignalFlag(occ.span);
+    // Allow explicit "signalDate -> fillDate" arrow pair in a single trade span
+    const isSignalToFillPair =
+      dates.length === 2 &&
+      dates[0].date === trade.signalDate &&
+      dates[1].date === trade.fillDate &&
+      /(?:->|→|至|到)/.test(occ.span);
+    if (!isSignalToFillPair) {
+      for (const d of dates) {
+        if (d.isSignalDate) {
+          if (d.date !== trade.signalDate) {
+            issues.push(
+              `signal date claimed ${d.date} (ledger is ${trade.signalDate})`,
+            );
+          }
+        } else if (d.date !== trade.fillDate) {
+          issues.push(
+            `fill date claimed ${d.date} (ledger is ${trade.fillDate})`,
+          );
+        }
+      }
+    }
+  }
+
+  // 3. Check claimed price(s) against rawPrice and netPrice
+  const claimedPrices = extractClaimedPrices(
+    occ.span,
+    trade.id,
+    occ.tableCells,
+  );
+  const priceMatches = (p: number): boolean => {
+    const rawTol = Math.max(0.02, Math.abs(trade.rawPrice) * 0.001);
+    const netTol = Math.max(0.02, Math.abs(trade.netPrice) * 0.001);
+    return (
+      Math.abs(p - trade.rawPrice) <= rawTol ||
+      Math.abs(p - trade.netPrice) <= netTol
+    );
+  };
+  const seenBadPrice = new Set<string>();
+  for (const p of claimedPrices) {
+    if (!priceMatches(p)) {
+      const key = p.toFixed(4);
+      if (seenBadPrice.has(key)) continue;
+      seenBadPrice.add(key);
+      const expectedStr =
+        Math.abs(trade.netPrice - trade.rawPrice) > 1e-4
+          ? `raw=${trade.rawPrice.toFixed(2)}, net=${trade.netPrice.toFixed(2)}`
+          : `${trade.rawPrice.toFixed(2)}`;
+      issues.push(`price claimed ${p} (ledger is ${expectedStr})`);
+    }
+  }
+
+  return issues;
+}
+
 /**
- * Programmatically audit every cited trade ID, holding segment ID, signal ID,
- * ISO date, and core numeric KPI in an AI-generated report against the exact
- * backtest ledger.
+ * Programmatically audit every cited trade ID (including claimed side, fill date,
+ * and execution price), holding segment ID, signal ID, ISO date, and core numeric
+ * KPI in an AI-generated report against the exact backtest ledger.
  */
 export function auditReportTraceability(
   markdown: string,
@@ -178,9 +600,53 @@ export function auditReportTraceability(
   const citations: TraceabilityCitationCheck[] = [];
   const seenTokens = new Set<string>();
 
+  // 1. Audit every occurrence of every cited trade ID (existence + side + fill date + price)
+  const tradeOccurrences = collectTradeOccurrences(markdown);
+  const occurrencesByTrade = new Map<string, TradeClaimOccurrence[]>();
+  for (const occ of tradeOccurrences) {
+    const list = occurrencesByTrade.get(occ.tradeId) ?? [];
+    list.push(occ);
+    occurrencesByTrade.set(occ.tradeId, list);
+  }
+
+  for (const [id, occs] of occurrencesByTrade.entries()) {
+    seenTokens.add(id);
+    const trade = tradeMap.get(id);
+    if (!trade) {
+      citations.push({
+        token: id,
+        kind: "trade",
+        verified: false,
+        detail: `ID '${id}' does not exist in this backtest ledger.`,
+      });
+      continue;
+    }
+    const mismatches = new Set<string>();
+    for (const occ of occs) {
+      for (const issue of verifyTradeOccurrence(occ, trade)) {
+        mismatches.add(issue);
+      }
+    }
+    if (mismatches.size > 0) {
+      citations.push({
+        token: id,
+        kind: "trade",
+        verified: false,
+        detail: `待复核 (Review needed) — ${id} detail mismatch: ${[...mismatches].join("; ")} [ledger: ${trade.side} on ${trade.fillDate}, raw=${trade.rawPrice.toFixed(2)}, net=${trade.netPrice.toFixed(2)}].`,
+      });
+    } else {
+      citations.push({
+        token: id,
+        kind: "trade",
+        verified: true,
+        detail: `${trade.side} on ${trade.fillDate} (${trade.fillBasis}, raw=${trade.rawPrice.toFixed(2)}, signal ${trade.signalDate})`,
+      });
+    }
+  }
+
   const scanIds = (
     re: RegExp,
-    kind: "trade" | "segment" | "signal",
+    kind: "segment" | "signal",
     lookup: (id: string) => string | null,
   ): void => {
     let m: RegExpExecArray | null;
@@ -199,12 +665,6 @@ export function auditReportTraceability(
     }
   };
 
-  scanIds(/\bT-\d{2,}\b/g, "trade", (id) => {
-    const t = tradeMap.get(id);
-    return t
-      ? `${t.side} on ${t.fillDate} (${t.fillBasis}, raw=${t.rawPrice.toFixed(2)}, signal ${t.signalDate})`
-      : null;
-  });
   scanIds(/\bH-\d{2,}\b/g, "segment", (id) => {
     const s = segMap.get(id);
     return s
@@ -316,7 +776,7 @@ export function auditReportTraceability(
   const summary =
     unverifiedCitationCount === 0
       ? `Verified ${verifiedCitationCount}/${citations.length} ledger citations & dates and ${matchedMetrics}/${metricChecks.length} core KPIs (score ${scorePct}%).`
-      : `Found ${unverifiedCitationCount} unverified citation(s)/date(s) out of ${citations.length}; ${matchedMetrics}/${metricChecks.length} core KPIs matched.`;
+      : `Review needed (待复核): found ${unverifiedCitationCount} unverified or mismatched citation(s)/date(s) out of ${citations.length}; ${matchedMetrics}/${metricChecks.length} core KPIs matched (score ${scorePct}%).`;
 
   return {
     passed,

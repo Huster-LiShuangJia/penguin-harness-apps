@@ -1043,7 +1043,7 @@ function renderReportTab(bt) {
               <div class="mr-section-title">
                 <span>${zh ? "自动账本溯源校验结果" : "Automated Ledger Traceability Audit"}</span>
                 <span class="mr-badge ${activeReport.traceability.passed ? "mr-badge-good" : "mr-badge-warn"}">
-                  ${activeReport.traceability.passed ? "✓ VERIFIED" : "REVIEW"} · ${activeReport.traceability.scorePct}%
+                  ${activeReport.traceability.passed ? (zh ? "✓ 校验通过" : "✓ VERIFIED") : zh ? "⚠ 待复核" : "REVIEW NEEDED"} · ${activeReport.traceability.scorePct}%
                 </span>
               </div>
               <div style="font-size:12px;color:var(--ink-muted);">${esc(activeReport.traceability.summary)}</div>

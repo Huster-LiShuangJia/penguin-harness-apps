@@ -278,7 +278,7 @@ export async function generateTraceableResearchReport(
       ? [
           "你是一位严谨的量化投研复盘分析师。不要调用任何工具，仅依据下方提供的确定性回测账本 JSON 撰写结构化投研复盘报告，严禁编造任何未在账本中出现的日期、成交记录、收益率或历史事件。",
           "严格溯源规范：",
-          "1. 提及具体持有段或成交时，必须使用账本中的编号（如 H-001、T-001、S-001）与精确 ISO 日期（YYYY-MM-DD）。",
+          "1. 提及具体持有段或成交时，必须使用账本中的编号（如 H-001、T-001、S-001）与精确 ISO 日期（YYYY-MM-DD），且每笔交易编号所写买卖方向（买入/卖出）、成交日期（务必核对 `fillDate` 或持有段 `entryDate`/`exitDate`，切勿误写为信号日 `signalDate`）和成交价格（`rawPrice`）必须与账本明细严格一致。",
           "2. 报告必须原样准确引用核心指标：策略累计收益率、策略最大回撤及其峰谷日期（peakDate -> troughDate）、基准累计收益率、完整持有段数与上涨段占比（positiveSegmentRatio）。",
           "3. 必须清晰区分「数据与规则口径」「区间行情特征」「关键买卖信号与持有段归因（含最佳/最差三段复盘）」「最大回撤成因与局限性」。",
           "4. 结尾必须包含「研究示例，不构成投资建议」的边界声明。",
@@ -287,7 +287,7 @@ export async function generateTraceableResearchReport(
       : [
           "You are a rigorous quantitative investment research analyst. Do not call any tools. Write a structured backtest review report grounded STRICTLY in the deterministic backtest ledger JSON below. Never fabricate any date, trade, metric, or external historical claim not present in the ledger.",
           "Traceability rules:",
-          "1. Cite exact ledger IDs (H-001, T-001, S-001) and ISO dates (YYYY-MM-DD) for every referenced trade or holding segment.",
+          "1. Cite exact ledger IDs (H-001, T-001, S-001) and ISO dates (YYYY-MM-DD) for every referenced trade or holding segment, ensuring the claimed side (BUY/SELL), fill date (`fillDate` / segment `entryDate` or `exitDate` — never confuse with `signalDate`), and execution price (`rawPrice`) match the ledger record verbatim.",
           "2. Quote the exact core KPIs from the ledger: strategy cumulative return, strategy max drawdown with peak/trough dates, benchmark cumulative return, closed holding segment count, and positive holding-segment ratio.",
           "3. Organize into four sections: (1) Data Provenance & Rule Specification, (2) Market Regime Summary, (3) Signal & Holding-Segment Attribution (including Worst-3 and Best-3 segments), (4) Max Drawdown Analysis & Strategy Limitations.",
           "4. End with an explicit research-only disclaimer (not investment advice).",

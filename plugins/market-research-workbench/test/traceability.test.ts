@@ -83,6 +83,91 @@ describe("Report traceability auditor & Agent JSON extraction", () => {
     expect(stratCheck?.foundInReport).toBe(false);
   });
 
+  it("flags mismatched trade direction, fill date, and price on real ledger trade IDs as review needed", async () => {
+    const bt = await buildBacktest();
+    const t1 = bt.trades[0];
+    const stratRet = `${(bt.strategy.cumulativeReturn * 100).toFixed(2)}%`;
+    const benchRet = `${(bt.benchmark.cumulativeReturn * 100).toFixed(2)}%`;
+    const maxDd = `${(Math.abs(bt.strategy.maxDrawdown) * 100).toFixed(2)}%`;
+    const posRatio = `${(bt.extra.positiveSegmentRatio * 100).toFixed(1)}%`;
+
+    // Clone a synthetic ledger where T-001 is strictly 10.00 BUY on its fillDate
+    const syntheticBt = {
+      ...bt,
+      trades: bt.trades.map((t, idx) =>
+        idx === 0
+          ? {
+              ...t,
+              id: "T-001",
+              side: "BUY" as const,
+              rawPrice: 10,
+              netPrice: 10,
+            }
+          : t,
+      ),
+    };
+
+    const headerLines = [
+      `策略累计收益 ${stratRet}，基准累计收益 ${benchRet}，策略最大回撤 -${maxDd}（${bt.strategy.maxDrawdownPeakDate} 至 ${bt.strategy.maxDrawdownTroughDate}），上涨段占比 ${posRatio}。`,
+    ];
+
+    // 1. Exact maintainer reproducer: ledger T-001 is 10元买入, report claims T-001 is 99元卖出
+    const wrongSideAndPriceMd = [
+      ...headerLines,
+      `- 交易复盘：T-001 于 ${t1.fillDate} 以 99 元卖出。`,
+    ].join("\n");
+    const audit1 = auditReportTraceability(wrongSideAndPriceMd, syntheticBt);
+    expect(audit1.passed).toBe(false);
+    expect(audit1.scorePct).toBeLessThan(100);
+    expect(audit1.unverifiedCitationCount).toBeGreaterThanOrEqual(1);
+    const t1Check1 = audit1.citations.find((c) => c.token === "T-001");
+    expect(t1Check1?.verified).toBe(false);
+    expect(t1Check1?.detail).toContain("待复核");
+    expect(t1Check1?.detail).toContain("direction claimed SELL");
+    expect(t1Check1?.detail).toContain("price claimed 99");
+
+    // 2. Wrong fill date (valid trading date in dataset, but NOT T-001's fillDate)
+    const wrongDate = bt.trades[1]?.fillDate ?? bt.effectiveEndDate;
+    const wrongDateMd = [
+      ...headerLines,
+      `- 交易复盘：T-001 于 ${wrongDate} 以 10 元买入。`,
+    ].join("\n");
+    const audit2 = auditReportTraceability(wrongDateMd, syntheticBt);
+    expect(audit2.passed).toBe(false);
+    expect(audit2.scorePct).toBeLessThan(100);
+    const t1Check2 = audit2.citations.find((c) => c.token === "T-001");
+    expect(t1Check2?.verified).toBe(false);
+    expect(t1Check2?.detail).toContain(`fill date claimed ${wrongDate}`);
+
+    // 3. Markdown table row claiming wrong price & side, even if an appendix cites T-001 accurately
+    const tableWithAppendixMd = [
+      ...headerLines,
+      "| 交易编号 | 方向 | 成交日期 | 成交价 |",
+      "|---|---|---|---|",
+      `| T-001 | 卖出 | ${t1.fillDate} | 99.00 |`,
+      "",
+      `附录：T-001 于 ${t1.fillDate} 以 10.00 元买入。`,
+    ].join("\n");
+    const audit3 = auditReportTraceability(tableWithAppendixMd, syntheticBt);
+    expect(audit3.passed).toBe(false);
+    expect(audit3.scorePct).toBeLessThan(100);
+    expect(audit3.citations.find((c) => c.token === "T-001")?.verified).toBe(
+      false,
+    );
+
+    // 4. Accurate direction, fillDate, and price pass at 100%
+    const accurateMd = [
+      ...headerLines,
+      `- 交易复盘：T-001 于 ${t1.fillDate} 以 10.00 元买入。`,
+    ].join("\n");
+    const audit4 = auditReportTraceability(accurateMd, syntheticBt);
+    expect(audit4.passed).toBe(true);
+    expect(audit4.scorePct).toBe(100);
+    expect(audit4.citations.find((c) => c.token === "T-001")?.verified).toBe(
+      true,
+    );
+  });
+
   it("extracts nested JSON objects from prose or markdown fences", () => {
     const wrapped =
       'Sure! Here is your strategy:\n{"patch":{"shortPeriod":10,"longPeriod":30,"executionTiming":"t1_open"},"explanation":"EMA 10/30"}\nDone.';
