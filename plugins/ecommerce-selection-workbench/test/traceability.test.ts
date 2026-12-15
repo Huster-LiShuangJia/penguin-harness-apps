@@ -210,6 +210,51 @@ describe("traceability ledger & report citation auditor", () => {
     expect(
       cleanAudit.citations.find((c) => c.token === "R-103")?.productId,
     ).toBe("SKU-101");
+
+    // 5. Portfolio weighted gross margin falsification (e.g. ledger 28.57%, report writes 99.00%
+    //    while another sentence mentions "折扣 28.57%") MUST be flagged as review needed (< 100%)
+    const expectedWeighted = `${(analysis.portfolio.weightedGrossMarginRate * 100).toFixed(2)}%`;
+    const distractedPortfolioReport = [
+      `组合加权毛利率为 99.00%。`,
+      `大促活动计划给出全场折扣 ${expectedWeighted}。`,
+      "- 主推 SKU-101（毛利率 20.00%，保本增幅 +100.00%），自有好评见 R-101；SKU-101 竞品对照证据 R-103 显示对手密封圈易发霉。",
+      "- 观察 SKU-102（毛利率 50.00%，退货率 12.0%），自有评价见 R-102。",
+    ].join("\n");
+    const portfolioBadAudit = auditReportTraceability(
+      distractedPortfolioReport,
+      ds,
+      analysis,
+    );
+    expect(portfolioBadAudit.passed).toBe(false);
+    expect(portfolioBadAudit.scorePct).toBeLessThan(100);
+    const portfolioMetric = portfolioBadAudit.metricChecks.find(
+      (m) => m.label === "Portfolio Weighted Gross Margin",
+    );
+    expect(portfolioMetric?.foundInReport).toBe(false);
+    expect(
+      portfolioBadAudit.evidenceBindings?.some(
+        (b) => b.skuId === "PORTFOLIO" && !b.verified,
+      ),
+    ).toBe(true);
+    expect(portfolioBadAudit.summary).toContain("待复核");
+
+    // Even without a fabricated 99%, an unrelated discount percentage cannot satisfy Portfolio Weighted Gross Margin
+    const discountOnlyReport = [
+      `大促折扣 ${expectedWeighted}。`,
+      "- 主推 SKU-101（毛利率 20.00%，保本增幅 +100.00%），自有好评见 R-101。",
+      "- 观察 SKU-102（毛利率 50.00%，退货率 12.0%），自有评价见 R-102。",
+    ].join("\n");
+    const discountOnlyAudit = auditReportTraceability(
+      discountOnlyReport,
+      ds,
+      analysis,
+    );
+    expect(
+      discountOnlyAudit.metricChecks.find(
+        (m) => m.label === "Portfolio Weighted Gross Margin",
+      )?.foundInReport,
+    ).toBe(false);
+    expect(discountOnlyAudit.scorePct).toBeLessThan(100);
   });
 
   it("fails audit on fabricated SKU-999 or 1-digit R-9 and verifies short custom review IDs", async () => {

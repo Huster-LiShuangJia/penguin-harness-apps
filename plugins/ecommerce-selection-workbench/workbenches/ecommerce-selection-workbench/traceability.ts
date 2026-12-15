@@ -912,6 +912,88 @@ function extractSkuMetricClaims(
   return checks;
 }
 
+function extractPortfolioWeightedMarginClaims(
+  statements: ParsedStatement[],
+  expectedRate: number,
+): Array<{
+  location: string;
+  claimed: string;
+  expected: string;
+  verified: boolean;
+}> {
+  const expectedStr = fmtPct(expectedRate);
+  const claims: Array<{
+    location: string;
+    claimed: string;
+    expected: string;
+    verified: boolean;
+  }> = [];
+
+  const labelFirstRe =
+    /(?:组合(?:加权)?|整体(?:加权)?|全盘(?:加权)?|盘口(?:加权)?|全店(?:加权)?|加权|\bportfolio\s*(?:weighted\s*)?|\bweighted\s*)(?:平均)?(?:毛利率|毛利|gross\s*margin(?:\s*rate)?)\s*(?:为|是|达|达到|高达|约|约为|\bis\b|\bwas\b|\bat\b|\bof\b|\bstands\s+at\b|\bequals\b|[:：=])?\s*([+-]?\d+(?:\.\d+)?)\s*%/gi;
+  const valueFirstRe =
+    /([+-]?\d+(?:\.\d+)?)\s*%\s*(?:的)?(?:组合(?:加权)?|整体(?:加权)?|全盘(?:加权)?|盘口(?:加权)?|全店(?:加权)?|加权|\bportfolio\s*(?:weighted\s*)?|\bweighted\s*)(?:平均)?(?:毛利率|毛利|gross\s*margin(?:\s*rate)?)/gi;
+  const tableLabelRe =
+    /(?:组合(?:加权)?|整体(?:加权)?|加权|\bportfolio\s*(?:weighted\s*)?|\bweighted\s*)(?:平均)?(?:毛利率|毛利|gross\s*margin(?:\s*rate)?)/i;
+
+  for (const stmt of statements) {
+    if (stmt.isAppendix) continue;
+    const seenAtLoc = new Set<string>();
+    const addClaim = (rawVal: string): void => {
+      const val = Number(rawVal);
+      if (!Number.isFinite(val)) return;
+      const claimed = `${rawVal}%`;
+      if (seenAtLoc.has(claimed)) return;
+      seenAtLoc.add(claimed);
+      claims.push({
+        location: stmt.location,
+        claimed,
+        expected: expectedStr,
+        verified: pctClose(val, expectedRate),
+      });
+    };
+
+    if (stmt.tableCells) {
+      const { headers, cells } = stmt.tableCells;
+      for (let c = 0; c < headers.length; c++) {
+        const h = stripMarkdownFormatting(headers[c]).trim();
+        const cellText = stripMarkdownFormatting(cells[c]).trim();
+        if (tableLabelRe.test(h)) {
+          const pm = /([+-]?\d+(?:\.\d+)?)\s*%/.exec(cellText);
+          if (pm) addClaim(pm[1]);
+        }
+      }
+      // Also support key-value summary table rows like "| 组合加权毛利率 | 30.00% |"
+      const hasRowLabel = cells.some((c) =>
+        tableLabelRe.test(stripMarkdownFormatting(c)),
+      );
+      if (hasRowLabel) {
+        for (const c of cells) {
+          const clean = stripMarkdownFormatting(c);
+          if (tableLabelRe.test(clean)) {
+            for (const m of clean.matchAll(labelFirstRe)) addClaim(m[1]);
+            for (const m of clean.matchAll(valueFirstRe)) addClaim(m[1]);
+          } else {
+            const pm = /^\s*([+-]?\d+(?:\.\d+)?)\s*%\s*$/.exec(clean);
+            if (pm) addClaim(pm[1]);
+          }
+        }
+      }
+      continue;
+    }
+
+    const clean = stripMarkdownFormatting(stmt.text);
+    for (const m of clean.matchAll(labelFirstRe)) {
+      addClaim(m[1]);
+    }
+    for (const m of clean.matchAll(valueFirstRe)) {
+      addClaim(m[1]);
+    }
+  }
+
+  return claims;
+}
+
 /**
  * Deterministically audits an AI-generated selection & strategy report against the
  * active product operations table, promotion simulations, and review corpus.
@@ -937,7 +1019,7 @@ export function auditReportTraceability(
     analysis.promoSimulations.map((s) => [s.productId, s]),
   );
 
-  const { statements, mainBodyMarkdown } = parseReportStatements(
+  const { statements } = parseReportStatements(
     markdown,
     analysis.products,
     productByUpper,
@@ -1273,13 +1355,42 @@ export function auditReportTraceability(
     });
   }
 
+  const portfolioMarginClaims = extractPortfolioWeightedMarginClaims(
+    statements,
+    analysis.portfolio.weightedGrossMarginRate,
+  );
+  const failedPortfolioMarginClaims = portfolioMarginClaims.filter(
+    (c) => !c.verified,
+  );
+  const verifiedPortfolioMarginFound =
+    portfolioMarginClaims.some((c) => c.verified) &&
+    failedPortfolioMarginClaims.length === 0;
+
+  for (const bad of failedPortfolioMarginClaims) {
+    evidenceBindings.push({
+      skuId: "PORTFOLIO",
+      location: bad.location,
+      reviews: [],
+      competitorReviews: [],
+      claimedMetrics: [
+        {
+          metric: "Portfolio Weighted Gross Margin",
+          claimed: bad.claimed,
+          expected: bad.expected,
+          verified: false,
+        },
+      ],
+      verified: false,
+      issues: [
+        `待复核: Portfolio Weighted Gross Margin claimed ${bad.claimed}, ledger is ${bad.expected} (${bad.location}).`,
+      ],
+    });
+  }
+
   metricChecks.push({
     label: "Portfolio Weighted Gross Margin",
     expected: fmtPct(analysis.portfolio.weightedGrossMarginRate),
-    foundInReport: hasExactNumericToken(
-      mainBodyMarkdown,
-      fmtPct(analysis.portfolio.weightedGrossMarginRate),
-    ),
+    foundInReport: verifiedPortfolioMarginFound,
   });
 
   const verifiedCitationCount = citations.filter((c) => c.verified).length;
