@@ -166,6 +166,56 @@ describe("Report traceability auditor & Agent JSON extraction", () => {
     expect(audit4.citations.find((c) => c.token === "T-001")?.verified).toBe(
       true,
     );
+
+    // 5. Swapping explicit rawPrice (10.00) and netPrice (10.50) MUST be flagged as review needed
+    const rawNetBt = {
+      ...bt,
+      trades: bt.trades.map((t, idx) =>
+        idx === 0
+          ? {
+              ...t,
+              id: "T-001",
+              side: "BUY" as const,
+              rawPrice: 10.0,
+              netPrice: 10.5,
+            }
+          : t,
+      ),
+    };
+    const swappedProseMd = [
+      ...headerLines,
+      `- 交易复盘：T-001 于 ${t1.fillDate} 买入，裸价 10.50 元，净价 10.00 元。`,
+    ].join("\n");
+    const swapAudit1 = auditReportTraceability(swappedProseMd, rawNetBt);
+    expect(swapAudit1.passed).toBe(false);
+    expect(swapAudit1.scorePct).toBeLessThan(100);
+    const swapCite1 = swapAudit1.citations.find((c) => c.token === "T-001");
+    expect(swapCite1?.verified).toBe(false);
+    expect(swapCite1?.detail).toContain("raw price claimed 10.5");
+    expect(swapCite1?.detail).toContain("net price claimed 10");
+
+    // Swapped raw/net in Markdown table columns must also be caught
+    const swappedTableMd = [
+      ...headerLines,
+      "| 交易编号 | 方向 | 成交日期 | 裸价 | 净价 |",
+      "|---|---|---|---|---|",
+      `| T-001 | 买入 | ${t1.fillDate} | 10.50 | 10.00 |`,
+    ].join("\n");
+    const swapAudit2 = auditReportTraceability(swappedTableMd, rawNetBt);
+    expect(swapAudit2.passed).toBe(false);
+    expect(swapAudit2.scorePct).toBeLessThan(100);
+    expect(
+      swapAudit2.citations.find((c) => c.token === "T-001")?.verified,
+    ).toBe(false);
+
+    // Exact raw=10.00, net=10.50 passes at 100%
+    const matchedRawNetMd = [
+      ...headerLines,
+      `- 交易复盘：T-001 于 ${t1.fillDate} 买入，裸价 10.00 元，净价 10.50 元。`,
+    ].join("\n");
+    const swapAuditOk = auditReportTraceability(matchedRawNetMd, rawNetBt);
+    expect(swapAuditOk.passed).toBe(true);
+    expect(swapAuditOk.scorePct).toBe(100);
   });
 
   it("extracts nested JSON objects from prose or markdown fences", () => {

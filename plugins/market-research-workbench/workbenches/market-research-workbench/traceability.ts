@@ -344,15 +344,47 @@ function extractClaimedSide(
   return hits[0].side;
 }
 
+type TradePriceField = "raw" | "net" | "either";
+
+interface ClaimedTradePrice {
+  value: number;
+  field: TradePriceField;
+}
+
+const RAW_PRICE_CUE_RE =
+  /(?:裸价|原始价格|原始价|未扣(?:成本|费用)?价|\braw\s*price\b|\brawPrice\b|\braw\b)\s*(?:为|是|:|：|=|约|约为)?\s*[¥￥$]?\s*$/i;
+const NET_PRICE_CUE_RE =
+  /(?:净价|净成交价|含费价|含成本价|扣费后?价|\bnet\s*price\b|\bnetPrice\b|\bnet\b)\s*(?:为|是|:|：|=|约|约为)?\s*[¥￥$]?\s*$/i;
+const SUFFIX_RAW_CUE_RE =
+  /^\s*(?:元|块|点|RMB|CNY|USD|HKD)?\s*(?:[（(]\s*(?:裸价|原始价格|原始价|raw(?:\s*price)?|rawPrice)\s*[）)]|(?:裸价|原始价格|原始价))/i;
+const SUFFIX_NET_CUE_RE =
+  /^\s*(?:元|块|点|RMB|CNY|USD|HKD)?\s*(?:[（(]\s*(?:净价|净成交价|含费价|net(?:\s*price)?|netPrice)\s*[）)]|(?:净价|净成交价|含费价))/i;
+
+function detectPriceFieldContext(
+  text: string,
+  numStart: number,
+  numEnd: number,
+): TradePriceField {
+  // Bound lookbehind to the current mini-clause so "裸价 10.50 元，净价 10.00 元" never bleeds across punctuation
+  const windowBefore = text.slice(Math.max(0, numStart - 28), numStart);
+  const clausePrefix = windowBefore.split(/[，,；;。、/|]/).pop() ?? "";
+  if (RAW_PRICE_CUE_RE.test(clausePrefix)) return "raw";
+  if (NET_PRICE_CUE_RE.test(clausePrefix)) return "net";
+  const windowAfter = text.slice(numEnd, Math.min(text.length, numEnd + 24));
+  if (SUFFIX_RAW_CUE_RE.test(windowAfter)) return "raw";
+  if (SUFFIX_NET_CUE_RE.test(windowAfter)) return "net";
+  return "either";
+}
+
 function extractClaimedPrices(
   span: string,
   tradeId: string,
   tableCells?: { headers: string[]; cells: string[] },
-): number[] {
-  const prices: number[] = [];
-  const pushNum = (raw: string): void => {
+): ClaimedTradePrice[] {
+  const prices: ClaimedTradePrice[] = [];
+  const pushNum = (raw: string, field: TradePriceField): void => {
     const n = Number(raw.replace(/,/g, ""));
-    if (Number.isFinite(n) && n > 0) prices.push(n);
+    if (Number.isFinite(n) && n > 0) prices.push({ value: n, field });
   };
 
   // Mask dates, IDs, percentages, and T+1 so they cannot be confused with prices
@@ -371,12 +403,15 @@ function extractClaimedPrices(
     return nonPricePrefixRe.test(prefix);
   };
 
-  // 1. Currency-suffixed numbers (e.g. "99元", "99元卖出", "99.50 元", "10.00 RMB", "3200.5点")
+  // 1. Currency-suffixed numbers (e.g. "99元", "99元卖出", "裸价 10.50 元", "净价 10.00 元")
   for (const m of masked.matchAll(
     /(?<![\d.,])(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:元|块|点|(?:RMB|CNY|USD|HKD)\b)/gi,
   )) {
     const idx = m.index ?? 0;
-    if (!isExcludedPrefix(idx)) pushNum(m[1]);
+    if (!isExcludedPrefix(idx)) {
+      const field = detectPriceFieldContext(masked, idx, idx + m[1].length);
+      pushNum(m[1], field);
+    }
   }
 
   // 2. Currency-prefixed numbers (e.g. "¥99", "$99.5", "RMB 99")
@@ -384,14 +419,30 @@ function extractClaimedPrices(
     /(?:[¥￥$]|\b(?:RMB|CNY|USD|HKD)\s*)(\d+(?:,\d{3})*(?:\.\d+)?)(?![\d.%])/gi,
   )) {
     const idx = m.index ?? 0;
-    if (!isExcludedPrefix(idx)) pushNum(m[1]);
+    const numStart = idx + m[0].length - m[1].length;
+    if (!isExcludedPrefix(idx)) {
+      const field = detectPriceFieldContext(
+        masked,
+        numStart,
+        numStart + m[1].length,
+      );
+      pushNum(m[1], field);
+    }
   }
 
-  // 3. Explicit price-keyword labeled numbers (e.g. "成交价 99", "price=99", "raw=99.00")
+  // 3. Explicit price-keyword labeled numbers (preserving raw vs net distinction)
   for (const m of masked.matchAll(
-    /(?:成交价格|成交价|价格|买价|卖价|买入价|卖出价|入场价|离场价|开盘价|收盘价|均价|净价|裸价|\bfill\s*price\b|\bentry\s*price\b|\bexit\s*price\b|\braw\s*price\b|\bnet\s*price\b|\bprice\b|\braw\b|\bnet\b)\s*(?:为|是|:|：|=|约|约为)?\s*[¥￥$]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)(?!\s*(?:%|‰|bps|天|日|年|月|股|份|笔|次|手))/gi,
+    /(裸价|原始价格|原始价|未扣(?:成本|费用)?价|\braw\s*price\b|\brawPrice\b|\braw\b|净价|净成交价|含费价|含成本价|扣费后?价|\bnet\s*price\b|\bnetPrice\b|\bnet\b|成交价格|成交价|价格|买价|卖价|买入价|卖出价|入场价|离场价|开盘价|收盘价|均价|\bfill\s*price\b|\bentry\s*price\b|\bexit\s*price\b|\bprice\b)\s*(?:为|是|:|：|=|约|约为)?\s*[¥￥$]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)(?!\s*(?:%|‰|bps|天|日|年|月|股|份|笔|次|手))/gi,
   )) {
-    pushNum(m[1]);
+    const kw = m[1];
+    const field: TradePriceField = /^(?:裸价|原始价格|原始价|未扣|raw)/i.test(
+      kw,
+    )
+      ? "raw"
+      : /^(?:净价|净成交价|含费价|含成本价|扣费|net)/i.test(kw)
+        ? "net"
+        : "either";
+    pushNum(m[2], field);
   }
 
   // 4. Preposition price cues ("以 99 卖出", "按 99.5 成交", "@ 99.00", "at 99.00")
@@ -399,7 +450,15 @@ function extractClaimedPrices(
     /(?:以|按|@|\bat\b)\s*[¥￥$]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)(?!\s*(?:%|‰|bps|天|日|年|月|股|份|笔|次|手|小时|分钟|d\b))/gi,
   )) {
     const idx = m.index ?? 0;
-    if (!isExcludedPrefix(idx)) pushNum(m[1]);
+    const numStart = idx + m[0].length - m[1].length;
+    if (!isExcludedPrefix(idx)) {
+      const field = detectPriceFieldContext(
+        masked,
+        numStart,
+        numStart + m[1].length,
+      );
+      pushNum(m[1], field);
+    }
   }
 
   // 4b. Bare price immediately before trade action verb ("T-001 99 卖出", "99.50 买入")
@@ -407,7 +466,10 @@ function extractClaimedPrices(
     /(?<![\d.,A-Za-z-])(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:买入|买进|卖出|卖掉|成交|开仓|平仓)/g,
   )) {
     const idx = m.index ?? 0;
-    if (!isExcludedPrefix(idx)) pushNum(m[1]);
+    if (!isExcludedPrefix(idx)) {
+      const field = detectPriceFieldContext(masked, idx, idx + m[1].length);
+      pushNum(m[1], field);
+    }
   }
 
   // 5. Parenthetical directly attached to tradeId (e.g. "T-001 (SELL, 2020-01-03, 99.00)")
@@ -425,12 +487,13 @@ function extractClaimedPrices(
     for (const nm of inner.matchAll(
       /(?<![\d.,A-Za-z-])(\d+(?:,\d{3})*(?:\.\d+)?)(?![\d.,A-Za-z%])/g,
     )) {
-      const val = Number(nm[1].replace(/,/g, ""));
-      if (Number.isFinite(val) && val > 0) prices.push(val);
+      const nIdx = nm.index ?? 0;
+      const field = detectPriceFieldContext(inner, nIdx, nIdx + nm[1].length);
+      pushNum(nm[1], field);
     }
   }
 
-  // 6. Markdown table price column (handles bare numbers like "| T-001 | SELL | 2020-01-03 | 99 |")
+  // 6. Markdown table price columns (distinguishing explicit raw vs net columns)
   if (tableCells) {
     for (let c = 0; c < tableCells.headers.length; c++) {
       const h = tableCells.headers[c];
@@ -442,7 +505,13 @@ function extractClaimedPrices(
       ) {
         const cellVal = tableCells.cells[c].replace(/[¥￥$,元块点\s]/g, "");
         if (/^\d+(?:\.\d+)?$/.test(cellVal)) {
-          pushNum(cellVal);
+          const isRaw =
+            /(?:裸价|原始价|\braw\b|raw\s*price|rawPrice)/i.test(h) &&
+            !/(?:净价|\bnet\b)/i.test(h);
+          const isNet =
+            /(?:净价|含费价|\bnet\b|net\s*price|netPrice)/i.test(h) &&
+            !/(?:裸价|\braw\b)/i.test(h);
+          pushNum(cellVal, isRaw ? "raw" : isNet ? "net" : "either");
         }
       }
     }
@@ -530,31 +599,48 @@ function verifyTradeOccurrence(
     }
   }
 
-  // 3. Check claimed price(s) against rawPrice and netPrice
+  // 3. Check claimed price(s) against rawPrice / netPrice (strict field match when raw or net is explicitly stated)
   const claimedPrices = extractClaimedPrices(
     occ.span,
     trade.id,
     occ.tableCells,
   );
-  const priceMatches = (p: number): boolean => {
-    const rawTol = Math.max(0.02, Math.abs(trade.rawPrice) * 0.001);
-    const netTol = Math.max(0.02, Math.abs(trade.netPrice) * 0.001);
-    return (
-      Math.abs(p - trade.rawPrice) <= rawTol ||
-      Math.abs(p - trade.netPrice) <= netTol
-    );
-  };
+  const rawTol = Math.max(0.02, Math.abs(trade.rawPrice) * 0.001);
+  const netTol = Math.max(0.02, Math.abs(trade.netPrice) * 0.001);
+  const matchesRaw = (v: number): boolean =>
+    Math.abs(v - trade.rawPrice) <= rawTol;
+  const matchesNet = (v: number): boolean =>
+    Math.abs(v - trade.netPrice) <= netTol;
+
   const seenBadPrice = new Set<string>();
   for (const p of claimedPrices) {
-    if (!priceMatches(p)) {
-      const key = p.toFixed(4);
+    if (p.field === "raw") {
+      if (!matchesRaw(p.value)) {
+        const key = `raw:${p.value.toFixed(4)}`;
+        if (seenBadPrice.has(key)) continue;
+        seenBadPrice.add(key);
+        issues.push(
+          `raw price claimed ${p.value} (ledger rawPrice is ${trade.rawPrice.toFixed(2)})`,
+        );
+      }
+    } else if (p.field === "net") {
+      if (!matchesNet(p.value)) {
+        const key = `net:${p.value.toFixed(4)}`;
+        if (seenBadPrice.has(key)) continue;
+        seenBadPrice.add(key);
+        issues.push(
+          `net price claimed ${p.value} (ledger netPrice is ${trade.netPrice.toFixed(2)})`,
+        );
+      }
+    } else if (!matchesRaw(p.value) && !matchesNet(p.value)) {
+      const key = `either:${p.value.toFixed(4)}`;
       if (seenBadPrice.has(key)) continue;
       seenBadPrice.add(key);
       const expectedStr =
         Math.abs(trade.netPrice - trade.rawPrice) > 1e-4
           ? `raw=${trade.rawPrice.toFixed(2)}, net=${trade.netPrice.toFixed(2)}`
           : `${trade.rawPrice.toFixed(2)}`;
-      issues.push(`price claimed ${p} (ledger is ${expectedStr})`);
+      issues.push(`price claimed ${p.value} (ledger is ${expectedStr})`);
     }
   }
 
