@@ -8,7 +8,7 @@
       "show": true,
       "title": "AI Market Research & Backtest",
       "titleZh": "AI 市场投研与策略回测",
-      "icon": "ui/icon.svg"
+      "icon": "ui/mark.svg"
     },
     "modules": [
       {

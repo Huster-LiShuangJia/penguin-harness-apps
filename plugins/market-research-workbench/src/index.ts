@@ -13,7 +13,7 @@ import type { Plugin } from "@prismshadow/penguin-core/plugin";
         title: "AI Market Research & Backtest Workbench",
         titleZh: "AI 市场投研与策略回测工作台",
         descriptionZh:
-          "面向量化投研与策略复盘的本地无未来函数回测工作台：支持导入带来源与截止日期元数据的 OHLCV 历史行情并自动完成数据质量审计，内置 DSH 第 10 章中证全指（000985）20/60 日均线案例一键复跑；支持自然语言指令由 PenguinHarness Agent 解析策略参数，提供 K 线买卖信号图、策略与基准净值/回撤对比曲线、完整持有段账本及自动核验可溯源引用的 AI 投研复盘报告。",
+          "导入 OHLCV 历史行情并检查数据质量，用自然语言或表单配置策略，按当时可用的数据回测。查看 K 线买卖信号、净值和回撤，对照交易账本核验 AI 复盘报告。",
         shortDescription:
           "Lookahead-free quantitative backtesting with K-line signals, benchmark curves, and ledger-traceable AI research reports.",
         shortDescriptionZh:
