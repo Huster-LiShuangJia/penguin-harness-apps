@@ -329,4 +329,75 @@ describe("unit economics, promotion break-even math & CSV export safety", () => 
       extraPromoCostPerUnit: 5,
     });
   });
+
+  it("handles exact break-even divisibility without IEEE-754 +1 inflation while still ceiling genuine fractions", () => {
+    // 1. Exact maintainer reproducer:
+    //    salePrice=20, unitCost=9, shipping=0, platformFee=0, returnRate=0, sales30d=100, inventory=110.
+    //    5% discount (95折) -> postPrice=19, preGP=11, postGP=10 -> exact break-even = 100 * 11 / 10 = 110.
+    //    Previously 100 * (11 / 10) = 110.00000000000001 caused Math.ceil -> 111 and false insufficient stock.
+    const exactCsv = [
+      "product_id,title,category,sale_price,unit_cost,shipping_fee,platform_fee_rate,sales_30d,inventory,return_rate,conversion_rate,rating_avg",
+      "SKU-EXACT-1,Exact 95-off Case,Home,20,9,0,0,100,110,0,0.05,4.8",
+      "SKU-EXACT-2,Exact 90-off Case,Home,100,70,0,0,200,300,0,0.05,4.8",
+      "SKU-CEIL-1,Needs Ceil Repeating,Home,20,9,0,0,100,122,0,0.05,4.8",
+      "SKU-CEIL-2,Needs Ceil Small Frac,Home,20,9,0,0,101,111,0,0.05,4.8",
+    ].join("\n");
+    const built = buildCommerceDataset({
+      name: "Break-Even Float Rounding",
+      source: "Regression",
+      productsText: exactCsv,
+      productsFormat: "csv",
+    });
+    expect(built.dataset).not.toBeNull();
+
+    // Group A: exact divisibility -> must NOT round up by +1
+    const snap5Off = analyzeDataset(built.dataset!, {
+      mode: "discount_rate",
+      discountRate: 0.05,
+      extraPromoCostPerUnit: 0,
+      skuOverrides: {
+        "SKU-EXACT-2": { mode: "discount_rate", discountRate: 0.1 },
+      },
+    });
+    const exact1 = snap5Off.promoSimulations.find(
+      (s) => s.productId === "SKU-EXACT-1",
+    )!;
+    expect(exact1.postSalePrice).toBe(19);
+    expect(exact1.preUnitGrossProfit).toBe(11);
+    expect(exact1.postUnitGrossProfit).toBe(10);
+    expect(exact1.grossBreakEvenUnits30d).toBe(110);
+    expect(exact1.netBreakEvenUnits30d).toBe(110);
+    expect(exact1.inventoryCoversGrossBreakEven).toBe(true);
+
+    const exact2 = snap5Off.promoSimulations.find(
+      (s) => s.productId === "SKU-EXACT-2",
+    )!;
+    // 100 * 0.9 - 70 = 20, pre = 30 -> 200 * 30 / 20 = 300 exact
+    expect(exact2.grossBreakEvenUnits30d).toBe(300);
+    expect(exact2.netBreakEvenUnits30d).toBe(300);
+    expect(exact2.inventoryCoversGrossBreakEven).toBe(true);
+
+    // Group B: genuinely fractional break-even -> MUST still ceil upward
+    // SKU-CEIL-2 at 5% off: 101 * 11 / 10 = 111.1 -> must ceil to 112 (inventory 111 is insufficient)
+    const ceil2 = snap5Off.promoSimulations.find(
+      (s) => s.productId === "SKU-CEIL-2",
+    )!;
+    expect(ceil2.grossBreakEvenUnits30d).toBe(112);
+    expect(ceil2.netBreakEvenUnits30d).toBe(112);
+    expect(ceil2.inventoryCoversGrossBreakEven).toBe(false);
+
+    // SKU-CEIL-1 at 10% off: postPrice=18, pre=11, post=9 -> 100 * 11 / 9 = 122.222... -> must ceil to 123
+    const snap10Off = analyzeDataset(built.dataset!, {
+      mode: "discount_rate",
+      discountRate: 0.1,
+      extraPromoCostPerUnit: 0,
+      skuOverrides: {},
+    });
+    const ceil1 = snap10Off.promoSimulations.find(
+      (s) => s.productId === "SKU-CEIL-1",
+    )!;
+    expect(ceil1.grossBreakEvenUnits30d).toBe(123);
+    expect(ceil1.netBreakEvenUnits30d).toBe(123);
+    expect(ceil1.inventoryCoversGrossBreakEven).toBe(false);
+  });
 });

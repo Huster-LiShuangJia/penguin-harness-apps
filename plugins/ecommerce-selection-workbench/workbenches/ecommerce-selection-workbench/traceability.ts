@@ -772,6 +772,63 @@ function extractSkuMetricClaims(
           );
         }
       } else if (
+        !pctMatch &&
+        /^(?:行号|原始行号|来源行|行|row|row\s*#?|source\s*row)$/i.test(h)
+      ) {
+        const rowMatch = /^#?\s*(\d+)$/.exec(rawCell);
+        if (rowMatch) {
+          const val = Number(rowMatch[1]);
+          addCheck(
+            "Row Number",
+            `#${val}`,
+            `#${product.rowNumber}`,
+            val === product.rowNumber,
+          );
+        }
+      } else if (
+        !pctMatch &&
+        /(?:库存|现货库存|当前库存|在库|inventory|^inv$|stock)/i.test(h) &&
+        !/(?:周转|天数|压力|覆盖|保本|健康|风险|dos|days|pressure|cover|status|health|risk)/i.test(
+          h,
+        ) &&
+        !/(?:天|日|\bdays?\b|\bd\b)/i.test(rawCell)
+      ) {
+        const invMatch =
+          /^(\d+(?:,\d{3})*)(?:\s*(?:件|台|套|个|只|u|units?))?$/i.exec(
+            rawCell,
+          );
+        if (invMatch) {
+          const val = Number(invMatch[1].replace(/,/g, ""));
+          addCheck(
+            "Inventory",
+            String(val),
+            String(product.inventory),
+            val === product.inventory,
+          );
+        }
+      } else if (
+        !pctMatch &&
+        /(?:(?:近\s*)?30\s*[日天]\s*销量|月销量?|sales\s*30d|30d\s*sales|monthly\s*sales|^销量$|^sales$)/i.test(
+          h,
+        ) &&
+        !/(?:保本|目标|增幅|增长|提升|预测|break.?even|lift|target|required)/i.test(
+          h,
+        )
+      ) {
+        const salesMatch =
+          /^(\d+(?:,\d{3})*)(?:\s*(?:件|台|套|个|只|单|u|units?))?$/i.exec(
+            rawCell,
+          );
+        if (salesMatch) {
+          const val = Number(salesMatch[1].replace(/,/g, ""));
+          addCheck(
+            "30d Sales",
+            String(val),
+            String(product.sales30d),
+            val === product.sales30d,
+          );
+        }
+      } else if (
         /(?:依据|判定|说明|备注|建议|reason|rationale|notes|strategy|action|summary)/i.test(
           h,
         )
@@ -904,6 +961,123 @@ function extractSkuMetricClaims(
           `${val >= 0 ? "+" : ""}${val}%`,
           expected,
           okGross || okNet,
+        );
+      }
+    }
+
+    // 2e. Explicit source row number (excluding review row references like "R-025 (row #26)" or "评论第 26 行")
+    const isReviewRowPrefix = (idx: number): boolean => {
+      const before = text.slice(Math.max(0, idx - 24), idx);
+      return /(?:\bR-\d+\b|评论|评价|差评|好评|review)\s*[（(]?\s*$/i.test(
+        before,
+      );
+    };
+    for (const m of text.matchAll(
+      /(?:原始(?:数据|表|样表)?|来源|数据表|CSV|表格)?第\s*(\d+)\s*行/gi,
+    )) {
+      const idx = m.index ?? 0;
+      if (isReviewRowPrefix(idx)) continue;
+      const val = Number(m[1]);
+      if (Number.isFinite(val)) {
+        addCheck(
+          "Row Number",
+          `#${val}`,
+          `#${product.rowNumber}`,
+          val === product.rowNumber,
+        );
+      }
+    }
+    for (const m of text.matchAll(
+      /(?:原始行号|行号)\s*(?:为|是|:|：|=)?\s*#?(\d+)(?!\s*(?:%|天|日))/gi,
+    )) {
+      const idx = m.index ?? 0;
+      if (isReviewRowPrefix(idx)) continue;
+      const val = Number(m[1]);
+      if (Number.isFinite(val)) {
+        addCheck(
+          "Row Number",
+          `#${val}`,
+          `#${product.rowNumber}`,
+          val === product.rowNumber,
+        );
+      }
+    }
+    for (const m of text.matchAll(
+      /(?:\bsource\s+|\braw\s+|\btable\s+|\boriginal\s+)?\brow\s*#?\s*(\d+)\b/gi,
+    )) {
+      const idx = m.index ?? 0;
+      if (isReviewRowPrefix(idx)) continue;
+      const val = Number(m[1]);
+      if (Number.isFinite(val)) {
+        addCheck(
+          "Row Number",
+          `#${val}`,
+          `#${product.rowNumber}`,
+          val === product.rowNumber,
+        );
+      }
+    }
+
+    // 2f. Explicit SKU inventory units (excluding DOS days, coverage, or percentages)
+    for (const m of text.matchAll(
+      /(?:当前|现货|现有|账面|可用)?库存(?:量|数|数量)?(?!(?:周转|天数|压力|覆盖|不足|充足|偏高|健康|风险))\s*(?:为|是|达|仅|仅有|约|约为|剩|剩余|:|：|=)?\s*(\d+(?:,\d{3})*)(?:\s*(?:件|台|套|个|只|瓶|盒|支|双|副|箱|u\b|units?\b))?(?![.\d%天日折]|\s*(?:天|日|days?\b|d\b|%))/gi,
+    )) {
+      const val = Number(m[1].replace(/,/g, ""));
+      if (Number.isFinite(val)) {
+        addCheck(
+          "Inventory",
+          String(val),
+          String(product.inventory),
+          val === product.inventory,
+        );
+      }
+    }
+    for (const m of text.matchAll(
+      /(?:\bcurrent\s+|\bon-hand\s+)?\b(?:inventory|stock)\b(?!\s*(?:days|dos|pressure|turnover|cover|coverage|health|risk|out))\s*(?:is|of|at|=|:)?\s*(\d+(?:,\d{3})*)(?:\s*(?:units?\b|pcs?\b|u\b))?(?![.\d%]|\s*(?:days?\b|d\b|%))/gi,
+    )) {
+      const val = Number(m[1].replace(/,/g, ""));
+      if (Number.isFinite(val)) {
+        addCheck(
+          "Inventory",
+          String(val),
+          String(product.inventory),
+          val === product.inventory,
+        );
+      }
+    }
+
+    // 2g. Explicit 30-day sales volume (excluding break-even / target / incremental sales)
+    for (const m of text.matchAll(
+      /(?:近\s*30\s*[日天]\s*销量|30\s*[日天]\s*销量|近\s*30\s*[日天]\s*售出|30\s*[日天]\s*售出|月销量?|月销|近一月销量)\s*(?:为|是|达|达到|仅|约|约为|:|：|=)?\s*(\d+(?:,\d{3})*)(?:\s*(?:件|台|套|个|只|瓶|盒|支|双|副|箱|单|u\b|units?\b))?(?![.\d%])/gi,
+    )) {
+      const idx = m.index ?? 0;
+      const before = text.slice(Math.max(0, idx - 12), idx);
+      if (/(?:保本|目标|需达到|至少|促销后|大促后|折后)/.test(before)) continue;
+      const val = Number(m[1].replace(/,/g, ""));
+      if (Number.isFinite(val)) {
+        addCheck(
+          "30d Sales",
+          String(val),
+          String(product.sales30d),
+          val === product.sales30d,
+        );
+      }
+    }
+    for (const m of text.matchAll(
+      /(?:\b30[-\s]?day\s+sales|\bsales[_\s]?30d|\bmonthly\s+sales|\b30d\s+sales)\b(?!\s*(?:lift|target|break))\s*(?:is|of|at|=|:)?\s*(\d+(?:,\d{3})*)(?:\s*(?:units?\b|pcs?\b|u\b))?(?![.\d%])/gi,
+    )) {
+      const idx = m.index ?? 0;
+      const before = text.slice(Math.max(0, idx - 16), idx);
+      if (/(?:break[- ]?even|target|required|post[- ]?promo)/i.test(before)) {
+        continue;
+      }
+      const val = Number(m[1].replace(/,/g, ""));
+      if (Number.isFinite(val)) {
+        addCheck(
+          "30d Sales",
+          String(val),
+          String(product.sales30d),
+          val === product.sales30d,
         );
       }
     }

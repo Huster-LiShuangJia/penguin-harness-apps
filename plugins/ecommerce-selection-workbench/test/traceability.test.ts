@@ -294,4 +294,81 @@ describe("traceability ledger & report citation auditor", () => {
     expect(customAudit.verifiedReviewCount).toBe(1);
     expect(customAudit.passed).toBe(true);
   });
+
+  it("flags mismatched SKU row number, inventory, and 30d sales claims even when margin and review citations are valid", async () => {
+    const { dataset, analysis } = await loadFixture();
+    const sku105 = analysis.products.find((p) => p.productId === "SKU-105")!;
+    const runnerUp = analysis.products[1];
+    const topSim = analysis.promoSimulations.find(
+      (s) => s.productId === sku105.productId,
+    )!;
+    const risk = analysis.products.find(
+      (p) => p.productId === analysis.portfolio.highestRiskSkuId,
+    )!;
+
+    // Sanity check bundled sample ground truth for SKU-105
+    expect(sku105.rowNumber).toBe(6);
+    expect(sku105.inventory).toBe(1580);
+    expect(sku105.sales30d).toBe(1120);
+
+    const commonLines = [
+      `组合加权毛利率 ${(analysis.portfolio.weightedGrossMarginRate * 100).toFixed(2)}%。`,
+      `次推 ${runnerUp.productId}（毛利率 ${(runnerUp.grossMarginRate * 100).toFixed(2)}%），自有好评 R-013。`,
+      `风险品 ${risk.productId}（退货率 ${(risk.returnRate * 100).toFixed(1)}%），用户反馈 R-019、R-020。`,
+    ];
+
+    // 1. Exact maintainer reproducer: keep accurate gross margin & R-025, falsify row/inventory/30d sales
+    const falsifiedMetaReport = [
+      ...commonLines,
+      `主推 SKU-105（原始第 2 行，库存 9 件，30 日销量 77777 件，毛利率 ${(sku105.grossMarginRate * 100).toFixed(2)}%，保本增幅 +${((topSim.grossBreakEvenLiftPct ?? 0) * 100).toFixed(2)}%），用户评价见 R-025。`,
+    ].join("\n");
+    const badAudit = auditReportTraceability(
+      falsifiedMetaReport,
+      dataset,
+      analysis,
+    );
+    expect(badAudit.passed).toBe(false);
+    expect(badAudit.scorePct).toBeLessThan(100);
+    expect(badAudit.summary).toContain("待复核");
+    const sku105Cite = badAudit.citations.find((c) => c.token === "SKU-105");
+    expect(sku105Cite?.verified).toBe(false);
+    expect(sku105Cite?.detail).toContain("Row Number claimed #2");
+    expect(sku105Cite?.detail).toContain("Inventory claimed 9");
+    expect(sku105Cite?.detail).toContain("30d Sales claimed 77777");
+
+    // 2. Falsified in Markdown table columns
+    const falsifiedTableReport = [
+      ...commonLines,
+      "| SKU | 行号 | 库存 | 30日销量 | 毛利率 | 保本增幅 | 依据 |",
+      "|---|---:|---:|---:|---:|---:|---|",
+      `| SKU-105 | #2 | 9 | 77777 | ${(sku105.grossMarginRate * 100).toFixed(2)}% | +${((topSim.grossBreakEvenLiftPct ?? 0) * 100).toFixed(2)}% | R-025 |`,
+    ].join("\n");
+    const badTableAudit = auditReportTraceability(
+      falsifiedTableReport,
+      dataset,
+      analysis,
+    );
+    expect(badTableAudit.passed).toBe(false);
+    expect(badTableAudit.scorePct).toBeLessThan(100);
+    expect(
+      badTableAudit.citations.find((c) => c.token === "SKU-105")?.verified,
+    ).toBe(false);
+
+    // 3. Accurate row number, inventory, and 30d sales pass at 100% (even with DOS days & review row #26 nearby)
+    const accurateMetaReport = [
+      ...commonLines,
+      `主推 SKU-105（原始第 6 行，库存 1580 件，库存周转 42.3 天，30 日销量 1120 件，毛利率 ${(sku105.grossMarginRate * 100).toFixed(2)}%，保本增幅 +${((topSim.grossBreakEvenLiftPct ?? 0) * 100).toFixed(2)}%，保本销量 1437 件），用户评价见 R-025（评论第 26 行）。`,
+    ].join("\n");
+    const okAudit = auditReportTraceability(
+      accurateMetaReport,
+      dataset,
+      analysis,
+    );
+    expect(okAudit.passed).toBe(true);
+    expect(okAudit.scorePct).toBe(100);
+    expect(okAudit.unverifiedCitationCount).toBe(0);
+    expect(okAudit.citations.find((c) => c.token === "SKU-105")?.verified).toBe(
+      true,
+    );
+  });
 });

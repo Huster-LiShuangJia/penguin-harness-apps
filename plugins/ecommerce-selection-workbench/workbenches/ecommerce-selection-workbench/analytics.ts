@@ -234,6 +234,15 @@ function computeInventoryScore(
   return 15;
 }
 
+function ceilWithFloatTolerance(value: number): number {
+  const nearest = Math.round(value);
+  const tol = Math.max(PROFIT_EPS, Math.abs(nearest) * 1e-12);
+  if (Math.abs(value - nearest) <= tol) {
+    return nearest;
+  }
+  return Math.ceil(value);
+}
+
 function computeBreakEven(
   preUnitProfit: number,
   postUnitProfit: number,
@@ -265,16 +274,17 @@ function computeBreakEven(
       status: "no_discount",
       multiplier: 1,
       liftPct: 0,
-      units30d: Math.ceil(baseSales30d),
+      units30d: ceilWithFloatTolerance(baseSales30d),
     };
   }
   const multiplier = preUnitProfit / postUnitProfit;
   const liftPct = multiplier - 1;
+  const exactUnits = (baseSales30d * preUnitProfit) / postUnitProfit;
   return {
     status: "achievable",
     multiplier: round4(multiplier),
     liftPct: round4(liftPct),
-    units30d: Math.ceil(baseSales30d * multiplier),
+    units30d: ceilWithFloatTolerance(exactUnits),
   };
 }
 
