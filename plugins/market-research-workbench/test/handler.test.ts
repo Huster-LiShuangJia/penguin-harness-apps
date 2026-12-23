@@ -1,6 +1,7 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
   WorkbenchHost,
@@ -237,5 +238,45 @@ describe("Market Research Workbench HTTP handler", () => {
       req("POST", "/agent/parse-strategy", { prompt: "use 10/30 EMA" }),
     );
     expect(denyRes.status).toBe(409);
+
+    // 9. Importing bundled CSV with cutoffDate=2024-12-31 and empty endDate must truncate backtest at cutoffDate
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const bundledCsv = await readFile(
+      path.resolve(
+        here,
+        "../workbenches/market-research-workbench/assets/csi_all_share_000985.csv",
+      ),
+      "utf8",
+    );
+    const cutoffImp = await handler.handle(
+      req("POST", "/datasets/import", {
+        symbol: "000985.CSI",
+        name: "中证全指截断测试",
+        source: "unit-test bundled csv",
+        cutoffDate: "2024-12-31",
+        csv: bundledCsv,
+      }),
+    );
+    expect(cutoffImp.status).toBe(200);
+    const cutoffBody = cutoffImp.body as {
+      backtest: {
+        effectiveEndDate: string;
+        lookaheadAudit: { passed: boolean; violations: string[] };
+        trades: Array<{ signalDate: string; fillDate: string }>;
+        signals: Array<{ date: string }>;
+      };
+    };
+    expect(cutoffBody.backtest.effectiveEndDate <= "2024-12-31").toBe(true);
+    expect(cutoffBody.backtest.effectiveEndDate).toBe("2024-12-31");
+    expect(
+      cutoffBody.backtest.trades.every(
+        (t) => t.fillDate <= "2024-12-31" && t.signalDate <= "2024-12-31",
+      ),
+    ).toBe(true);
+    expect(
+      cutoffBody.backtest.signals.every((s) => s.date <= "2024-12-31"),
+    ).toBe(true);
+    expect(cutoffBody.backtest.lookaheadAudit.passed).toBe(true);
+    expect(cutoffBody.backtest.lookaheadAudit.violations).toEqual([]);
   });
 });

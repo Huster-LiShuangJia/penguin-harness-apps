@@ -218,6 +218,86 @@ describe("Report traceability auditor & Agent JSON extraction", () => {
     expect(swapAuditOk.scorePct).toBe(100);
   });
 
+  it("flags swapped strategy vs benchmark cumulative return by metric label as review needed", async () => {
+    const bt = await buildBacktest();
+    const h5 =
+      bt.segments.find((s) => s.id === "H-005") ?? bt.worstThreeSegments[0];
+    const stratRet = `${bt.strategy.cumulativeReturn > 0 ? "+" : ""}${(bt.strategy.cumulativeReturn * 100).toFixed(2)}%`;
+    const benchRet = `${bt.benchmark.cumulativeReturn > 0 ? "+" : ""}${(bt.benchmark.cumulativeReturn * 100).toFixed(2)}%`;
+    const maxDd = `${(Math.abs(bt.strategy.maxDrawdown) * 100).toFixed(2)}%`;
+    const posRatio = `${(bt.extra.positiveSegmentRatio * 100).toFixed(1)}%`;
+
+    // Sanity check exact DSH Ch10 figures (-8.14% vs +88.44%)
+    expect(stratRet).toBe("-8.14%");
+    expect(benchRet).toBe("+88.44%");
+
+    // 1. Swapped in prose (including concise "基准为 -8.14%") while other metrics & H-005 stay valid
+    const swappedProseMd = [
+      `## 回测复盘`,
+      `- DSH 第 10 章预设中，策略累计收益为 ${benchRet}，基准为 ${stratRet}，最大回撤 -${maxDd}（${bt.strategy.maxDrawdownPeakDate} 至 ${bt.strategy.maxDrawdownTroughDate}），完整持有段上涨段占比 ${posRatio}，持有段 ${h5.id} 准确无误。`,
+    ].join("\n");
+    const swappedProseAudit = auditReportTraceability(swappedProseMd, bt);
+    expect(swappedProseAudit.passed).toBe(false);
+    expect(swappedProseAudit.scorePct).toBeLessThan(100);
+    expect(swappedProseAudit.summary).toContain("待复核");
+    const stratChk1 = swappedProseAudit.metricChecks.find(
+      (m) => m.label === "Strategy Cumulative Return",
+    );
+    const benchChk1 = swappedProseAudit.metricChecks.find(
+      (m) => m.label === "Benchmark Cumulative Return",
+    );
+    expect(stratChk1?.foundInReport).toBe(false);
+    expect(stratChk1?.mismatchDetail).toContain("待复核");
+    expect(benchChk1?.foundInReport).toBe(false);
+    expect(benchChk1?.mismatchDetail).toContain("待复核");
+
+    // 2. Swapped in a Markdown comparison table
+    const swappedTableMd = [
+      `## 指标对比`,
+      `| 指标 | 策略 | 基准 |`,
+      `|---|---|---|`,
+      `| 累计收益 | ${benchRet} | ${stratRet} |`,
+      `| 最大回撤 | -${maxDd} | -52.00% |`,
+      `| 上涨段占比 | ${posRatio} | - |`,
+      ``,
+      `- 谷底日期 ${bt.strategy.maxDrawdownTroughDate}，参考 ${h5.id}（${h5.entryDate} 至 ${h5.exitDate}）。`,
+    ].join("\n");
+    const swappedTableAudit = auditReportTraceability(swappedTableMd, bt);
+    expect(swappedTableAudit.passed).toBe(false);
+    expect(swappedTableAudit.scorePct).toBeLessThan(100);
+    expect(
+      swappedTableAudit.metricChecks.find(
+        (m) => m.label === "Strategy Cumulative Return",
+      )?.foundInReport,
+    ).toBe(false);
+    expect(
+      swappedTableAudit.metricChecks.find(
+        (m) => m.label === "Benchmark Cumulative Return",
+      )?.foundInReport,
+    ).toBe(false);
+
+    // 3. Correctly matched comparison table + annual breakdown table must pass at 100%
+    const correctTableMd = [
+      `## 指标对比`,
+      `| 指标 | 策略 | 基准 |`,
+      `|---|---|---|`,
+      `| 累计收益 | ${stratRet} | ${benchRet} |`,
+      `| 最大回撤 | -${maxDd} | -52.00% |`,
+      `| 上涨段占比 | ${posRatio} | - |`,
+      ``,
+      `## 年度表现`,
+      `| 年份 | 策略收益 | 基准收益 |`,
+      `|---|---|---|`,
+      `| 2015 | +12.34% | +25.00% |`,
+      ``,
+      `- 谷底日期 ${bt.strategy.maxDrawdownTroughDate}，参考 ${h5.id}（${h5.entryDate} 至 ${h5.exitDate}）。`,
+    ].join("\n");
+    const okTableAudit = auditReportTraceability(correctTableMd, bt);
+    expect(okTableAudit.passed).toBe(true);
+    expect(okTableAudit.scorePct).toBe(100);
+    expect(okTableAudit.metricChecks.every((m) => m.foundInReport)).toBe(true);
+  });
+
   it("extracts nested JSON objects from prose or markdown fences", () => {
     const wrapped =
       'Sure! Here is your strategy:\n{"patch":{"shortPeriod":10,"longPeriod":30,"executionTiming":"t1_open"},"explanation":"EMA 10/30"}\nDone.';

@@ -2,7 +2,10 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { runBacktest } from "../workbenches/market-research-workbench/backtest.js";
+import {
+  runBacktest,
+  verifyZeroLookahead,
+} from "../workbenches/market-research-workbench/backtest.js";
 import {
   auditOhlcvBars,
   parseOhlcvCsv,
@@ -290,5 +293,54 @@ describe("Lookahead-free backtest engine (DSH Chapter 10 reproduction)", () => {
     expect(btRsi.lookaheadAudit.passed).toBe(true);
     expect(btBb.lookaheadAudit.passed).toBe(true);
     expect(btBb.extra.totalTrades).toBeGreaterThan(0);
+  });
+
+  it("truncates signals and fills at dataset cutoffDate when endDate is empty or exceeds cutoffDate", async () => {
+    const fullDs = await loadCsiDataset();
+    const cutoff = "2024-12-31";
+    const truncatedDs: MarketDataset = {
+      ...fullDs,
+      cutoffDate: cutoff,
+    };
+
+    // Empty endDate must honor dataset.cutoffDate
+    const btDefaultEnd = runBacktest(truncatedDs, {
+      ...DEFAULT_DSH_CH10_CONFIG,
+      endDate: "",
+    });
+    expect(btDefaultEnd.effectiveEndDate <= cutoff).toBe(true);
+    expect(btDefaultEnd.effectiveEndDate).toBe("2024-12-31");
+    expect(btDefaultEnd.trades.every((t) => t.fillDate <= cutoff)).toBe(true);
+    expect(btDefaultEnd.trades.every((t) => t.signalDate <= cutoff)).toBe(true);
+    expect(btDefaultEnd.signals.every((s) => s.date <= cutoff)).toBe(true);
+    expect(btDefaultEnd.lookaheadAudit.passed).toBe(true);
+    expect(btDefaultEnd.lookaheadAudit.violations).toEqual([]);
+
+    // Explicit endDate after cutoffDate must also clamp at cutoffDate
+    const btPastCutoff = runBacktest(truncatedDs, {
+      ...DEFAULT_DSH_CH10_CONFIG,
+      endDate: "2026-08-19",
+    });
+    expect(btPastCutoff.effectiveEndDate).toBe(btDefaultEnd.effectiveEndDate);
+    expect(btPastCutoff.trades.length).toBe(btDefaultEnd.trades.length);
+    expect(btPastCutoff.lookaheadAudit.passed).toBe(true);
+
+    // verifyZeroLookahead explicitly fails if any trade leaks past effective cutoffDate
+    const leakedTrade = {
+      ...btDefaultEnd.trades[btDefaultEnd.trades.length - 1],
+      fillDate: "2025-02-05",
+    };
+    const leakAudit = verifyZeroLookahead(
+      fullDs.bars.filter((b) => b.date <= cutoff),
+      [...btDefaultEnd.trades.slice(0, -1), leakedTrade],
+      null,
+      cutoff,
+    );
+    expect(leakAudit.passed).toBe(false);
+    expect(
+      leakAudit.violations.some((v) =>
+        v.includes(`exceeds effective cutoffDate (${cutoff})`),
+      ),
+    ).toBe(true);
   });
 });

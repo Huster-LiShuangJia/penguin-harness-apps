@@ -281,9 +281,37 @@ export function verifyZeroLookahead(
   bars: OhlcvBar[],
   trades: TradeFill[],
   pendingSignal: SignalEvent | null,
+  effectiveCutoffDate?: string,
 ): LookaheadAudit {
   const violations: string[] = [];
+  const cutoffBound =
+    effectiveCutoffDate && /^\d{4}-\d{2}-\d{2}$/.test(effectiveCutoffDate)
+      ? effectiveCutoffDate
+      : bars.length > 0
+        ? bars[bars.length - 1].date
+        : null;
+
+  if (cutoffBound) {
+    for (const b of bars) {
+      if (b.date > cutoffBound) {
+        violations.push(
+          `Bar on ${b.date} exceeds effective cutoffDate (${cutoffBound}).`,
+        );
+      }
+    }
+  }
+
   for (const t of trades) {
+    if (cutoffBound && t.signalDate > cutoffBound) {
+      violations.push(
+        `${t.id}: signalDate (${t.signalDate}) exceeds effective cutoffDate (${cutoffBound}).`,
+      );
+    }
+    if (cutoffBound && t.fillDate > cutoffBound) {
+      violations.push(
+        `${t.id}: fillDate (${t.fillDate}) exceeds effective cutoffDate (${cutoffBound}).`,
+      );
+    }
     if (t.fillIndex !== t.signalIndex + 1) {
       violations.push(
         `${t.id}: fillIndex (${t.fillIndex}) != signalIndex + 1 (${t.signalIndex + 1}).`,
@@ -314,17 +342,23 @@ export function verifyZeroLookahead(
       }
     }
   }
+  if (cutoffBound && pendingSignal && pendingSignal.date > cutoffBound) {
+    violations.push(
+      `${pendingSignal.id}: pending signal date (${pendingSignal.date}) exceeds effective cutoffDate (${cutoffBound}).`,
+    );
+  }
   const passed = violations.length === 0;
   const pendingNote = pendingSignal
     ? ` 1 end-of-sample signal (${pendingSignal.id} on ${pendingSignal.date}) left unfilled as pending next session.`
     : "";
+  const cutoffNote = cutoffBound ? ` (bounded at <= ${cutoffBound})` : "";
   return {
     passed,
     checkedFills: trades.length,
     pendingSignalCount: pendingSignal ? 1 : 0,
     violations,
     statement: passed
-      ? `Verified zero lookahead across all ${trades.length} simulated fill(s): every execution occurred strictly at T+1 after signal confirmation.${pendingNote}`
+      ? `Verified zero lookahead across all ${trades.length} simulated fill(s)${cutoffNote}: every execution occurred strictly at T+1 after signal confirmation.${pendingNote}`
       : `Lookahead violation(s) detected: ${violations.join("; ")}`,
   };
 }
@@ -334,6 +368,16 @@ export function runBacktest(
   rawConfig: Partial<StrategyConfig>,
 ): BacktestResult {
   const config = normalizeStrategyConfig(rawConfig);
+  const rawCutoff =
+    typeof dataset.cutoffDate === "string" ? dataset.cutoffDate.trim() : "";
+  const declaredCutoff = /^\d{4}-\d{2}-\d{2}$/.test(rawCutoff) ? rawCutoff : "";
+  const effectiveUpperDate =
+    config.endDate && declaredCutoff
+      ? config.endDate <= declaredCutoff
+        ? config.endDate
+        : declaredCutoff
+      : config.endDate || declaredCutoff;
+
   if (
     config.startDate &&
     config.endDate &&
@@ -343,9 +387,31 @@ export function runBacktest(
       `startDate (${config.startDate}) must be earlier than endDate (${config.endDate}).`,
     );
   }
-  const allBars = [...dataset.bars].sort((a, b) =>
+  if (
+    config.startDate &&
+    effectiveUpperDate &&
+    config.startDate >= effectiveUpperDate
+  ) {
+    throw new Error(
+      `startDate (${config.startDate}) must be earlier than effective cutoff/end date (${effectiveUpperDate}).`,
+    );
+  }
+
+  const sortedBars = [...dataset.bars].sort((a, b) =>
     a.date.localeCompare(b.date),
   );
+  // Truncate bars strictly at the effective cutoff/end date BEFORE computing indicators,
+  // signals, or trades so no post-cutoff data can ever leak into backtest fills.
+  const allBars = effectiveUpperDate
+    ? sortedBars.filter((b) => b.date <= effectiveUpperDate)
+    : sortedBars;
+
+  if (allBars.length === 0) {
+    throw new Error(
+      `No bars exist on or before effective end/cutoff date ${effectiveUpperDate}.`,
+    );
+  }
+
   const minRequired =
     config.ruleType === "bollinger_reversion"
       ? config.bbPeriod + 2
@@ -353,7 +419,7 @@ export function runBacktest(
 
   if (allBars.length < minRequired) {
     throw new Error(
-      `Dataset has ${allBars.length} bars, fewer than required minimum ${minRequired} for current indicator periods.`,
+      `Dataset has ${allBars.length} bars on or before ${effectiveUpperDate || "end"}, fewer than required minimum ${minRequired} for current indicator periods.`,
     );
   }
 
@@ -366,18 +432,8 @@ export function runBacktest(
   const allRsi = computeRsi(allCloses, config.rsiPeriod);
   const allBb = computeBollinger(allCloses, config.bbPeriod, config.bbStdDev);
 
-  // Determine evaluation slice [evalStart, evalEnd]
-  let endIdx = allBars.length - 1;
-  if (config.endDate) {
-    let found = -1;
-    for (let i = 0; i < allBars.length; i++) {
-      if (allBars[i].date <= config.endDate) found = i;
-    }
-    if (found < 0) {
-      throw new Error(`No bars exist on or before endDate ${config.endDate}.`);
-    }
-    endIdx = found;
-  }
+  // Determine evaluation slice [evalStart, evalEnd] (already bounded <= effectiveUpperDate)
+  const endIdx = allBars.length - 1;
 
   const firstIndicatorReadyIdx =
     config.ruleType === "bollinger_reversion"
@@ -943,7 +999,12 @@ export function runBacktest(
     config.initialCapital,
     config.riskFreeRate,
   );
-  const lookaheadAudit = verifyZeroLookahead(evalBars, trades, pendingSignal);
+  const lookaheadAudit = verifyZeroLookahead(
+    evalBars,
+    trades,
+    pendingSignal,
+    effectiveUpperDate || evalBars[n - 1].date,
+  );
 
   return {
     id: randomUUID().slice(0, 12),

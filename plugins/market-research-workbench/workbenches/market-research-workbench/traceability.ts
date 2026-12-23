@@ -787,65 +787,554 @@ export function auditReportTraceability(
     });
   }
 
-  // Boundary- and sign-aware numeric metric check (prevents "+8.14%" or "18.14%" matching "-8.14%")
-  const hasPercentMatch = (val: number, requireSign = false): boolean => {
-    const pct = Math.abs(val * 100);
-    const forms = new Set<string>([
-      pct.toFixed(2).replace(".", "\\."),
-      pct.toFixed(1).replace(".", "\\."),
-    ]);
-    if (Math.abs(pct - Math.round(pct)) < 1e-4) {
-      forms.add(String(Math.round(pct)));
-    }
-    const numPart = `(?:${[...forms].join("|")})%`;
-    if (requireSign && val < 0) {
-      const explicitNeg = new RegExp(`(?<![\\d.])-\\s*${numPart}`);
-      if (explicitNeg.test(markdown)) return true;
-      const cueNeg = new RegExp(
-        `(?:回撤|亏损|跌幅|下降|drawdown|loss)[^\\n]{0,16}(?<![\\d.+])${numPart}`,
-        "i",
+  // Per-metric name-bound extraction & verification (prevents swapped Strategy vs Benchmark KPIs from passing)
+  interface MetricClaim {
+    raw: string;
+    valuePct: number;
+    hasExplicitPlus: boolean;
+    hasExplicitMinus: boolean;
+    lossCue: boolean;
+  }
+
+  const stripMd = (s: string): string => s.replace(/[*_`~]/g, "");
+
+  const parsePctClaim = (
+    rawToken: string,
+    lossCue = false,
+  ): MetricClaim | null => {
+    const cleaned = rawToken.replace(/\s+/g, "").replace(/−/g, "-");
+    const m = /^([+-])?(\d+(?:\.\d+)?)%$/.exec(cleaned);
+    if (!m) return null;
+    const sign = m[1] ?? "";
+    const mag = Number(m[2]);
+    if (!Number.isFinite(mag)) return null;
+    const hasExplicitPlus = sign === "+";
+    const hasExplicitMinus = sign === "-";
+    const signedVal = hasExplicitMinus
+      ? -mag
+      : hasExplicitPlus
+        ? mag
+        : lossCue
+          ? -mag
+          : mag;
+    return {
+      raw: cleaned,
+      valuePct: signedVal,
+      hasExplicitPlus,
+      hasExplicitMinus,
+      lossCue,
+    };
+  };
+
+  type MetricKey =
+    | "strategyCumReturn"
+    | "strategyMaxDrawdown"
+    | "benchmarkCumReturn"
+    | "positiveSegmentRatio";
+
+  const metricClaims: Record<MetricKey, MetricClaim[]> = {
+    strategyCumReturn: [],
+    strategyMaxDrawdown: [],
+    benchmarkCumReturn: [],
+    positiveSegmentRatio: [],
+  };
+  const troughDateClaims: string[] = [];
+
+  const pushClaim = (key: MetricKey, claim: MetricClaim | null): void => {
+    if (!claim) return;
+    metricClaims[key].push(claim);
+  };
+
+  const ANNUAL_TABLE_HDR_RE = /^(?:年份|年度|year)$/i;
+  const SEGMENT_TABLE_HDR_RE = /(?:持有段|段编号|segment)/i;
+  const STRAT_COL_RE = /(?:策略|组合|strategy)/i;
+  const BENCH_COL_RE = /(?:基准|买入持有|benchmark|buy[-\s]*and[-\s]*hold)/i;
+  const EXCESS_COL_RE = /(?:超额|excess|alpha|差值|diff)/i;
+
+  const PCT_CAPTURE_RE = /([+-−]?\s*\d+(?:\.\d+)?)\s*%/;
+
+  const lines = markdown.split(/\r?\n/);
+  let activeHeaders: string[] | null = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    if (isTableRowLine(rawLine)) {
+      if (isTableSeparatorLine(rawLine)) continue;
+      if (i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+        activeHeaders = splitMarkdownTableRow(rawLine).map((h) =>
+          stripMd(h).trim(),
+        );
+        continue;
+      }
+      const cells = splitMarkdownTableRow(rawLine).map((c) =>
+        stripMd(c).trim(),
       );
-      return cueNeg.test(markdown);
+      if (cells.length === 0) continue;
+
+      const isAnnualRow =
+        (activeHeaders?.some((h) => ANNUAL_TABLE_HDR_RE.test(h)) ?? false) ||
+        /^(?:19|20)\d{2}\s*年?$/.test(cells[0]);
+      const isSegmentRow =
+        (activeHeaders?.some((h) => SEGMENT_TABLE_HDR_RE.test(h)) ?? false) ||
+        /\bH-\d{2,}\b/.test(rawLine);
+
+      // 1a. Multi-column comparison table (e.g. | 指标 | 策略 | 基准 |)
+      let handledComparisonRow = false;
+      if (
+        activeHeaders &&
+        activeHeaders.length === cells.length &&
+        !isAnnualRow &&
+        !isSegmentRow
+      ) {
+        const stratColIdx = activeHeaders.findIndex(
+          (h) =>
+            STRAT_COL_RE.test(h) &&
+            !BENCH_COL_RE.test(h) &&
+            !EXCESS_COL_RE.test(h),
+        );
+        const benchColIdx = activeHeaders.findIndex(
+          (h) =>
+            BENCH_COL_RE.test(h) &&
+            !STRAT_COL_RE.test(h) &&
+            !EXCESS_COL_RE.test(h),
+        );
+        const rowLabel = cells[0];
+        if (stratColIdx >= 0 || benchColIdx >= 0) {
+          if (
+            /(?:累计收益|总收益|区间收益|cumulative\s*return|total\s*return)/i.test(
+              rowLabel,
+            ) &&
+            !/(?:年化|annualized|年度|超额|excess)/i.test(rowLabel)
+          ) {
+            if (stratColIdx >= 0) {
+              const m = PCT_CAPTURE_RE.exec(cells[stratColIdx]);
+              if (m) pushClaim("strategyCumReturn", parsePctClaim(`${m[1]}%`));
+              handledComparisonRow = true;
+            }
+            if (benchColIdx >= 0) {
+              const m = PCT_CAPTURE_RE.exec(cells[benchColIdx]);
+              if (m) pushClaim("benchmarkCumReturn", parsePctClaim(`${m[1]}%`));
+              handledComparisonRow = true;
+            }
+          } else if (
+            /(?:最大回撤|max(?:imum)?\s*drawdown)/i.test(rowLabel) &&
+            !/(?:谷底|日期|date|trough|peak|峰值)/i.test(rowLabel)
+          ) {
+            if (stratColIdx >= 0) {
+              const m = PCT_CAPTURE_RE.exec(cells[stratColIdx]);
+              if (m)
+                pushClaim("strategyMaxDrawdown", parsePctClaim(`${m[1]}%`));
+              handledComparisonRow = true;
+            }
+          } else if (
+            /(?:上涨段占比|正收益(?:持有)?段占比|盈利(?:持有)?段占比|胜率|positive\s+(?:holding[-\s]?)?segment\s+ratio|winning\s+segment\s+ratio|win\s*rate)/i.test(
+              rowLabel,
+            )
+          ) {
+            if (stratColIdx >= 0) {
+              const m = PCT_CAPTURE_RE.exec(cells[stratColIdx]);
+              if (m)
+                pushClaim("positiveSegmentRatio", parsePctClaim(`${m[1]}%`));
+              handledComparisonRow = true;
+            }
+          } else if (
+            /(?:最大回撤谷底|回撤谷底|回撤低点|trough\s*date)/i.test(
+              rowLabel,
+            ) &&
+            !BENCH_COL_RE.test(rowLabel)
+          ) {
+            if (stratColIdx >= 0) {
+              const dm2 = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/.exec(
+                cells[stratColIdx],
+              );
+              if (dm2) troughDateClaims.push(dm2[1]);
+              handledComparisonRow = true;
+            }
+          }
+        }
+
+        // Also check column-oriented summary tables where each metric is its own column header
+        if (!handledComparisonRow) {
+          for (let c = 0; c < activeHeaders.length; c++) {
+            const h = activeHeaders[c];
+            const valCell = cells[c];
+            if (
+              /(?:策略|组合|strategy)/i.test(h) &&
+              /(?:累计收益|总收益|区间收益|cumulative\s*return|total\s*return)/i.test(
+                h,
+              ) &&
+              !/(?:基准|benchmark|年化|annualized|超额|excess)/i.test(h)
+            ) {
+              const m = PCT_CAPTURE_RE.exec(valCell);
+              if (m) pushClaim("strategyCumReturn", parsePctClaim(`${m[1]}%`));
+            } else if (
+              /(?:基准|买入持有|benchmark|buy[-\s]*and[-\s]*hold)/i.test(h) &&
+              /(?:累计收益|总收益|区间收益|收益|cumulative\s*return|total\s*return|return)/i.test(
+                h,
+              ) &&
+              !/(?:策略|strategy|年化|annualized|回撤|drawdown|超额|excess)/i.test(
+                h,
+              )
+            ) {
+              const m = PCT_CAPTURE_RE.exec(valCell);
+              if (m) pushClaim("benchmarkCumReturn", parsePctClaim(`${m[1]}%`));
+            } else if (
+              /(?:最大回撤|max(?:imum)?\s*drawdown)/i.test(h) &&
+              !/(?:基准|benchmark|段内|持有段|谷底|日期|date)/i.test(h)
+            ) {
+              const m = PCT_CAPTURE_RE.exec(valCell);
+              if (m)
+                pushClaim("strategyMaxDrawdown", parsePctClaim(`${m[1]}%`));
+            } else if (
+              /(?:上涨段占比|正收益(?:持有)?段占比|盈利(?:持有)?段占比|胜率|positive\s+(?:holding[-\s]?)?segment\s+ratio|win\s*rate)/i.test(
+                h,
+              )
+            ) {
+              const m = PCT_CAPTURE_RE.exec(valCell);
+              if (m)
+                pushClaim("positiveSegmentRatio", parsePctClaim(`${m[1]}%`));
+            }
+          }
+        }
+      }
+
+      // 1b. Key-value table rows (e.g. | 策略累计收益 | -8.14% |)
+      if (
+        !handledComparisonRow &&
+        !isAnnualRow &&
+        !isSegmentRow &&
+        cells.length >= 2
+      ) {
+        const label = cells[0];
+        const valueCells = cells.slice(1).join(" ");
+        const firstPct = PCT_CAPTURE_RE.exec(valueCells);
+        if (
+          firstPct &&
+          /(?:策略|组合|本策略|strategy)/i.test(label) &&
+          /(?:累计收益|总收益|区间收益|收益|cumulative\s*return|total\s*return|return)/i.test(
+            label,
+          ) &&
+          !/(?:基准|benchmark|年化|annualized|年度|超额|excess|回撤|drawdown|单笔|持有段)/i.test(
+            label,
+          )
+        ) {
+          pushClaim("strategyCumReturn", parsePctClaim(`${firstPct[1]}%`));
+        } else if (
+          firstPct &&
+          /(?:基准|买入持有|benchmark|buy[-\s]*and[-\s]*hold)/i.test(label) &&
+          !/(?:策略|strategy|年化|annualized|年度|超额|excess|回撤|drawdown|波动|夏普|sharpe)/i.test(
+            label,
+          )
+        ) {
+          pushClaim("benchmarkCumReturn", parsePctClaim(`${firstPct[1]}%`));
+        } else if (
+          firstPct &&
+          /(?:最大回撤|max(?:imum)?\s*drawdown)/i.test(label) &&
+          !/(?:基准|benchmark|段内|持有段|谷底|日期|date)/i.test(label)
+        ) {
+          pushClaim("strategyMaxDrawdown", parsePctClaim(`${firstPct[1]}%`));
+        } else if (
+          firstPct &&
+          /(?:上涨段占比|正收益(?:持有)?段占比|盈利(?:持有)?段占比|胜率|positive\s+(?:holding[-\s]?)?segment\s+ratio|winning\s+segment\s+ratio|win\s*rate)/i.test(
+            label,
+          )
+        ) {
+          pushClaim("positiveSegmentRatio", parsePctClaim(`${firstPct[1]}%`));
+        } else if (
+          /(?:最大回撤谷底|回撤谷底|回撤低点|trough\s*date)/i.test(label) &&
+          !/(?:基准|benchmark)/i.test(label)
+        ) {
+          const dm2 = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/.exec(valueCells);
+          if (dm2) troughDateClaims.push(dm2[1]);
+        }
+      }
+      continue;
     }
-    if (requireSign && val > 0) {
-      const explicitNonNeg = new RegExp(`(?<![\\d.-])\\+?\\s*${numPart}`);
-      return explicitNonNeg.test(markdown);
+
+    activeHeaders = null;
+    const cleanLine = stripMd(rawLine);
+    // Split line into sentences so metric context stays scoped
+    const sentences = cleanLine
+      .split(/(?<=[。；;!！?？])/)
+      .filter((s) => s.trim().length > 0);
+
+    for (const sentence of sentences) {
+      const sentenceMentionsCumReturn =
+        /(?:累计收益|总收益|区间收益|cumulative\s+return|total\s+return)/i.test(
+          sentence,
+        ) && !/(?:年化|annualized)/i.test(sentence);
+
+      // Split into sub-clauses on Chinese/ASCII commas for clean scoped matching
+      const clauses = sentence
+        .split(/[，,]/)
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0);
+
+      for (const clause of clauses) {
+        const isAnnualClause =
+          /(?:(?:19|20)\d{2}\s*年(?:度)?|分年(?:度)?|各年(?:度)?|年度表现|单年)/.test(
+            clause,
+          );
+        const isSegmentClause =
+          /\bH-\d{2,}\b|最差(?:持有)?段|最佳(?:持有)?段|单段|该持有段/.test(
+            clause,
+          );
+
+        if (!isAnnualClause && !isSegmentClause) {
+          // Strategy Cumulative Return
+          const stratCumRe =
+            /(?:(?:本|该|双均线|均线|组合)?(?:策略|组合)|strategy)(?:[（(][^）)\n]{1,24}[）)])?\s*(?:的)?(?:累计收益(?:率)?|总收益(?:率)?|区间收益(?:率)?|累计(?:亏损|跌幅)|收益(?:率)?|\bcumulative\s+return\b|\btotal\s+return\b)\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+          for (const m of clause.matchAll(stratCumRe)) {
+            const full = m[0];
+            if (/(?:年化|annualized|超额|excess|基准|benchmark)/i.test(full)) {
+              continue;
+            }
+            const lossCue = /(?:亏损|跌幅|下跌)/.test(full);
+            pushClaim("strategyCumReturn", parsePctClaim(`${m[1]}%`, lossCue));
+          }
+
+          // Shortened Strategy form when the sentence establishes Cumulative Return context
+          // e.g. "累计收益方面，策略为 -8.14%，基准为 +88.44%。"
+          if (sentenceMentionsCumReturn) {
+            const shortStratRe =
+              /(?:^|[\s（(vs/／])(?:本?策略|strategy)(?:[（(][^）)\n]{1,20}[）)])?\s*(?:为|是|达|达到|录得|:|：|=)\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+            for (const m of clause.matchAll(shortStratRe)) {
+              pushClaim("strategyCumReturn", parsePctClaim(`${m[1]}%`));
+            }
+          }
+
+          // Benchmark Cumulative Return (handles both full "基准累计收益 +88.44%" and concise "基准为 +88.44%")
+          const benchCumRe =
+            /(?:(?:同期)?(?:买入持有(?:基准)?|指数基准|基准)|buy[-\s]*and[-\s]*hold(?:\s+benchmark)?|\bbenchmark\b)(?:[（(][^）)\n]{1,24}[）)])?\s*(?:的)?(?:(?:累计|总|区间)?收益(?:率)?|\bcumulative\s+return\b|\btotal\s+return\b|\breturn\b)?\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+          for (const m of clause.matchAll(benchCumRe)) {
+            const full = m[0];
+            // Guard against "基准最大回撤 -50%", "基准年化收益 +5%", "基准波动率 20%"
+            if (
+              /(?:年化|annualized|回撤|drawdown|波动|volatility|夏普|sharpe|超额|excess)/i.test(
+                full,
+              )
+            ) {
+              continue;
+            }
+            // If clause says "基准最大回撤 ..." right before the number, skip
+            const matchIdx = m.index ?? 0;
+            const afterLabel = clause.slice(matchIdx, matchIdx + full.length);
+            if (
+              /(?:回撤|drawdown|年化|annualized|波动|夏普|占比|胜率)/i.test(
+                afterLabel,
+              )
+            ) {
+              continue;
+            }
+            // Require either explicit return word OR verb/punctuation/short-clause proximity (e.g. "基准为 +88.44%", "基准 +88.44%")
+            const hasNonReturnMetricInClause =
+              /(?:最大回撤|回撤|年化|波动率|夏普|上涨段占比|胜率|drawdown|annualized|volatility|sharpe|win\s*rate)/i.test(
+                clause,
+              ) && !/(?:累计收益|总收益|收益|return)/i.test(full);
+            if (hasNonReturnMetricInClause) continue;
+            const lossCue = /(?:亏损|跌幅|下跌)/.test(full);
+            pushClaim("benchmarkCumReturn", parsePctClaim(`${m[1]}%`, lossCue));
+          }
+        }
+
+        // Strategy Max Drawdown (exclude explicit benchmark or holding-segment drawdowns)
+        if (
+          !/(?:基准(?:的)?最大回撤|同期基准最大回撤|benchmark\s+max(?:imum)?\s+drawdown|段内最大回撤|持有段(?:内)?最大回撤)/i.test(
+            clause,
+          )
+        ) {
+          const ddRe =
+            /(?:(?:本|该)?(?:策略|组合)?(?:[（(][^）)\n]{1,20}[）)])?\s*最大回撤(?:率|幅度)?|(?:strategy\s+)?max(?:imum)?\s+drawdown)\s*(?:为|是|达|达到|高达|约|约为|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+          for (const m of clause.matchAll(ddRe)) {
+            const start = m.index ?? 0;
+            const before = clause.slice(Math.max(0, start - 14), start);
+            if (/(?:基准|买入持有|benchmark|段内|持有段)/i.test(before)) {
+              continue;
+            }
+            pushClaim("strategyMaxDrawdown", parsePctClaim(`${m[1]}%`));
+          }
+        }
+
+        // Positive Holding-Segment Ratio
+        const posRatioRe =
+          /(?:(?:完整)?(?:持有段)?(?:上涨段占比|正收益(?:持有)?段占比|盈利(?:持有)?段占比|胜率)|\bpositive\s+(?:holding[-\s]?)?segment\s+ratio\b|\bwinning\s+segment\s+ratio\b|\bwin\s*rate\b)\s*(?:为|是|达|达到|约|约为|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+        for (const m of clause.matchAll(posRatioRe)) {
+          pushClaim("positiveSegmentRatio", parsePctClaim(`${m[1]}%`));
+        }
+
+        // Explicit Max Drawdown Trough Date claims
+        const troughRe =
+          /(?:(?:策略)?最大回撤谷底(?:日|日期)?|回撤谷底(?:日|日期)?|回撤低点(?:日|日期)?|max(?:imum)?\s+drawdown\s+trough\s*date)\s*(?:为|是|在|于|:|：|=|\bis\b|\bon\b)?\s*((?:19|20)\d{2}-\d{2}-\d{2})/gi;
+        for (const m of clause.matchAll(troughRe)) {
+          const start = m.index ?? 0;
+          const before = clause.slice(Math.max(0, start - 10), start);
+          if (/(?:基准|benchmark)/i.test(before)) continue;
+          troughDateClaims.push(m[1]);
+        }
+      }
     }
-    const bare = new RegExp(`(?<![\\d.])${numPart}`);
-    return bare.test(markdown);
+  }
+
+  const evalSignedReturnMetric = (
+    label: string,
+    expectedFrac: number,
+    claims: MetricClaim[],
+  ): TraceabilityMetricCheck => {
+    const expectedStr = fmtPct(expectedFrac);
+    const expectedPct = expectedFrac * 100;
+    const tol = 0.06;
+    if (claims.length === 0) {
+      return { label, expected: expectedStr, foundInReport: false };
+    }
+    const mismatches: MetricClaim[] = [];
+    for (const c of claims) {
+      const signOk =
+        Math.abs(expectedPct) < 0.005
+          ? true
+          : expectedPct < 0
+            ? c.valuePct < 0
+            : c.valuePct >= 0 && !c.hasExplicitMinus;
+      const valOk = Math.abs(c.valuePct - expectedPct) <= tol;
+      if (!signOk || !valOk) {
+        mismatches.push(c);
+      }
+    }
+    if (mismatches.length > 0) {
+      const bad = mismatches[0];
+      return {
+        label,
+        expected: expectedStr,
+        foundInReport: false,
+        claimed: bad.raw,
+        mismatchDetail: `待复核: ${label} claimed ${bad.raw}, ledger is ${expectedStr}`,
+      };
+    }
+    return {
+      label,
+      expected: expectedStr,
+      foundInReport: true,
+      claimed: claims[0].raw,
+    };
+  };
+
+  const evalDrawdownMetric = (
+    label: string,
+    expectedFrac: number,
+    claims: MetricClaim[],
+  ): TraceabilityMetricCheck => {
+    const expectedStr = fmtPctAbs(expectedFrac);
+    const expectedAbsPct = Math.abs(expectedFrac * 100);
+    const tol = 0.06;
+    if (claims.length === 0) {
+      return { label, expected: expectedStr, foundInReport: false };
+    }
+    const mismatches: MetricClaim[] = [];
+    for (const c of claims) {
+      const badSign = expectedAbsPct > 0.005 && c.hasExplicitPlus;
+      const valOk = Math.abs(Math.abs(c.valuePct) - expectedAbsPct) <= tol;
+      if (badSign || !valOk) {
+        mismatches.push(c);
+      }
+    }
+    if (mismatches.length > 0) {
+      const bad = mismatches[0];
+      return {
+        label,
+        expected: expectedStr,
+        foundInReport: false,
+        claimed: bad.raw,
+        mismatchDetail: `待复核: ${label} claimed ${bad.raw}, ledger is ${expectedStr}`,
+      };
+    }
+    return {
+      label,
+      expected: expectedStr,
+      foundInReport: true,
+      claimed: claims[0].raw,
+    };
+  };
+
+  const evalRatioMetric = (
+    label: string,
+    expectedFrac: number,
+    claims: MetricClaim[],
+  ): TraceabilityMetricCheck => {
+    const expectedStr = `${(expectedFrac * 100).toFixed(1)}%`;
+    const expectedPct = expectedFrac * 100;
+    const tol = 0.11;
+    if (claims.length === 0) {
+      return { label, expected: expectedStr, foundInReport: false };
+    }
+    const mismatches = claims.filter(
+      (c) => c.hasExplicitMinus || Math.abs(c.valuePct - expectedPct) > tol,
+    );
+    if (mismatches.length > 0) {
+      const bad = mismatches[0];
+      return {
+        label,
+        expected: expectedStr,
+        foundInReport: false,
+        claimed: bad.raw,
+        mismatchDetail: `待复核: ${label} claimed ${bad.raw}, ledger is ${expectedStr}`,
+      };
+    }
+    return {
+      label,
+      expected: expectedStr,
+      foundInReport: true,
+      claimed: claims[0].raw,
+    };
+  };
+
+  const evalTroughDateMetric = (): TraceabilityMetricCheck => {
+    const expectedDate = bt.strategy.maxDrawdownTroughDate;
+    const wrongClaim = troughDateClaims.find((d) => d !== expectedDate);
+    if (wrongClaim) {
+      return {
+        label: "Max Drawdown Trough Date",
+        expected: expectedDate,
+        foundInReport: false,
+        claimed: wrongClaim,
+        mismatchDetail: `待复核: Max Drawdown Trough Date claimed ${wrongClaim}, ledger is ${expectedDate}`,
+      };
+    }
+    const found = markdown.includes(expectedDate);
+    return {
+      label: "Max Drawdown Trough Date",
+      expected: expectedDate,
+      foundInReport: found,
+      ...(found ? { claimed: expectedDate } : {}),
+    };
   };
 
   const metricChecks: TraceabilityMetricCheck[] = [
-    {
-      label: "Strategy Cumulative Return",
-      expected: fmtPct(bt.strategy.cumulativeReturn),
-      foundInReport: hasPercentMatch(bt.strategy.cumulativeReturn, true),
-    },
-    {
-      label: "Strategy Max Drawdown",
-      expected: fmtPctAbs(bt.strategy.maxDrawdown),
-      foundInReport: hasPercentMatch(bt.strategy.maxDrawdown, true),
-    },
-    {
-      label: "Benchmark Cumulative Return",
-      expected: fmtPct(bt.benchmark.cumulativeReturn),
-      foundInReport: hasPercentMatch(bt.benchmark.cumulativeReturn, true),
-    },
-    {
-      label: "Positive Holding-Segment Ratio",
-      expected: `${(bt.extra.positiveSegmentRatio * 100).toFixed(1)}%`,
-      foundInReport: hasPercentMatch(bt.extra.positiveSegmentRatio, false),
-    },
-    {
-      label: "Max Drawdown Trough Date",
-      expected: bt.strategy.maxDrawdownTroughDate,
-      foundInReport: markdown.includes(bt.strategy.maxDrawdownTroughDate),
-    },
+    evalSignedReturnMetric(
+      "Strategy Cumulative Return",
+      bt.strategy.cumulativeReturn,
+      metricClaims.strategyCumReturn,
+    ),
+    evalDrawdownMetric(
+      "Strategy Max Drawdown",
+      bt.strategy.maxDrawdown,
+      metricClaims.strategyMaxDrawdown,
+    ),
+    evalSignedReturnMetric(
+      "Benchmark Cumulative Return",
+      bt.benchmark.cumulativeReturn,
+      metricClaims.benchmarkCumReturn,
+    ),
+    evalRatioMetric(
+      "Positive Holding-Segment Ratio",
+      bt.extra.positiveSegmentRatio,
+      metricClaims.positiveSegmentRatio,
+    ),
+    evalTroughDateMetric(),
   ];
 
   const verifiedCitationCount = citations.filter((c) => c.verified).length;
   const unverifiedCitationCount = citations.filter((c) => !c.verified).length;
   const matchedMetrics = metricChecks.filter((m) => m.foundInReport).length;
+  const mismatchedMetrics = metricChecks.filter((m) => m.mismatchDetail);
 
   const totalChecks = citations.length + metricChecks.length;
   const passedChecks = verifiedCitationCount + matchedMetrics;
@@ -856,13 +1345,14 @@ export function auditReportTraceability(
   const passed =
     unverifiedCitationCount === 0 &&
     unmatchedDates.length === 0 &&
+    mismatchedMetrics.length === 0 &&
     verifiedCitationCount >= 3 &&
     matchedMetrics >= 3;
 
   const summary =
-    unverifiedCitationCount === 0
+    unverifiedCitationCount === 0 && mismatchedMetrics.length === 0
       ? `Verified ${verifiedCitationCount}/${citations.length} ledger citations & dates and ${matchedMetrics}/${metricChecks.length} core KPIs (score ${scorePct}%).`
-      : `Review needed (待复核): found ${unverifiedCitationCount} unverified or mismatched citation(s)/date(s) out of ${citations.length}; ${matchedMetrics}/${metricChecks.length} core KPIs matched (score ${scorePct}%).`;
+      : `Review needed (待复核): found ${unverifiedCitationCount} unverified or mismatched citation(s)/date(s) out of ${citations.length} and ${mismatchedMetrics.length} mismatched KPI claim(s); ${matchedMetrics}/${metricChecks.length} core KPIs matched (score ${scorePct}%).`;
 
   return {
     passed,

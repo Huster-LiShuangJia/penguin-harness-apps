@@ -246,6 +246,8 @@ export interface TraceabilityMetricCheck {
   label: string;
   expected: string;
   foundInReport: boolean;
+  claimed?: string;
+  mismatchDetail?: string;
 }
 
 export interface TraceabilityAudit {
