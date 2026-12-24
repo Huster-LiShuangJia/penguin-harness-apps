@@ -1,5 +1,7 @@
 # AI 市场投研与策略回测工作台（`@penguinharness/market-research-workbench`）
 
+**作者：** [@Huster-LiShuangJia](https://github.com/Huster-LiShuangJia)（[个人主页](https://li2ga.github.io)）· **协议：** Apache-2.0
+
 面向量化投研与策略复盘的 PenguinHarness 应用中心工作台插件，参考《DSH》第 10 章流程设计，将「OHLCV 历史行情导入与质量审计」「无未来函数策略回测与基准可视化对比」与「数据严格可溯源的 AI 投研复盘报告」整合为一体。
 
 ## 核心能力

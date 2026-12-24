@@ -1,5 +1,7 @@
 # AI Market Research & Strategy Backtesting Workbench (`@penguinharness/market-research-workbench`)
 
+**Author:** [@Huster-LiShuangJia](https://github.com/Huster-LiShuangJia) ([Homepage](https://li2ga.github.io)) · **License:** Apache-2.0
+
 A PenguinHarness App Center workbench for lookahead-free historical market backtesting, visual K-line & benchmark analysis, and ledger-traceable AI research review reports (modeled on DSH Chapter 10).
 
 ## Features
