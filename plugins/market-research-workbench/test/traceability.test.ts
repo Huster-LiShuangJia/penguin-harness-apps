@@ -257,7 +257,7 @@ describe("Report traceability auditor & Agent JSON extraction", () => {
       `| 指标 | 策略 | 基准 |`,
       `|---|---|---|`,
       `| 累计收益 | ${benchRet} | ${stratRet} |`,
-      `| 最大回撤 | -${maxDd} | -52.00% |`,
+      `| 最大回撤 | -${maxDd} | -${(Math.abs(bt.benchmark.maxDrawdown) * 100).toFixed(2)}% |`,
       `| 上涨段占比 | ${posRatio} | - |`,
       ``,
       `- 谷底日期 ${bt.strategy.maxDrawdownTroughDate}，参考 ${h5.id}（${h5.entryDate} 至 ${h5.exitDate}）。`,
@@ -282,7 +282,7 @@ describe("Report traceability auditor & Agent JSON extraction", () => {
       `| 指标 | 策略 | 基准 |`,
       `|---|---|---|`,
       `| 累计收益 | ${stratRet} | ${benchRet} |`,
-      `| 最大回撤 | -${maxDd} | -52.00% |`,
+      `| 最大回撤 | -${maxDd} | -${(Math.abs(bt.benchmark.maxDrawdown) * 100).toFixed(2)}% |`,
       `| 上涨段占比 | ${posRatio} | - |`,
       ``,
       `## 年度表现`,
@@ -304,5 +304,83 @@ describe("Report traceability auditor & Agent JSON extraction", () => {
     const obj = extractJsonObject(wrapped);
     expect((obj.patch as { shortPeriod: number }).shortPeriod).toBe(10);
     expect(obj.explanation).toBe("EMA 10/30");
+  });
+  it("flags mismatched annualized return (CAGR) claims as review needed while passing accurate ledger values", async () => {
+    const bt = await buildBacktest();
+    const w0 = bt.worstThreeSegments[0];
+    const stratRet = `${bt.strategy.cumulativeReturn >= 0 ? "+" : ""}${(bt.strategy.cumulativeReturn * 100).toFixed(2)}%`;
+    const benchRet = `${bt.benchmark.cumulativeReturn >= 0 ? "+" : ""}${(bt.benchmark.cumulativeReturn * 100).toFixed(2)}%`;
+    const stratAnn = `${bt.strategy.annualizedReturn >= 0 ? "+" : ""}${(bt.strategy.annualizedReturn * 100).toFixed(2)}%`;
+    const benchAnn = `${bt.benchmark.annualizedReturn >= 0 ? "+" : ""}${(bt.benchmark.annualizedReturn * 100).toFixed(2)}%`;
+    const maxDd = `${(Math.abs(bt.strategy.maxDrawdown) * 100).toFixed(2)}%`;
+    const posRatio = `${(bt.extra.positiveSegmentRatio * 100).toFixed(1)}%`;
+
+    // Sanity check DSH Ch10 ledger strategy annualized return (~ -0.5931%)
+    expect(bt.strategy.annualizedReturn * 100).toBeCloseTo(-0.5931, 3);
+
+    const baseGoodReport = [
+      `## 回测复盘`,
+      `- 策略累计收益 ${stratRet}，基准累计收益 ${benchRet}。`,
+      `- 策略最大回撤 -${maxDd}，发生在 ${bt.strategy.maxDrawdownPeakDate} 至 ${bt.strategy.maxDrawdownTroughDate}。`,
+      `- 完整持有段上涨段占比 ${posRatio}，最差一段为 ${w0.id}（${w0.entryTradeId} 于 ${w0.entryDate} 买入，${w0.exitTradeId} 于 ${w0.exitDate} 卖出）。`,
+    ];
+
+    // 1. Exact maintainer reproducer: append "策略年化收益率为 +99.00%" to a previously passing report
+    const falsifiedAnnProse = [
+      ...baseGoodReport,
+      `- 策略年化收益率为 +99.00%。`,
+    ].join("\n");
+    const badAudit = auditReportTraceability(falsifiedAnnProse, bt);
+    expect(badAudit.passed).toBe(false);
+    expect(badAudit.scorePct).toBeLessThan(100);
+    expect(badAudit.summary).toContain("待复核");
+    const annCheck = badAudit.metricChecks.find(
+      (m) => m.label === "Strategy Annualized Return",
+    );
+    expect(annCheck?.foundInReport).toBe(false);
+    expect(annCheck?.claimed).toBe("+99.00%");
+    expect(annCheck?.mismatchDetail).toContain("待复核");
+
+    // 2. Wrong sign or swapped strategy/benchmark annualized return in comparison table
+    const swappedAnnTable = [
+      ...baseGoodReport,
+      "| 指标 | 策略 | 基准 |",
+      "|---|---:|---:|",
+      `| 年化收益率 (CAGR) | ${benchAnn} | ${stratAnn} |`,
+    ].join("\n");
+    const swappedAudit = auditReportTraceability(swappedAnnTable, bt);
+    expect(swappedAudit.passed).toBe(false);
+    expect(swappedAudit.scorePct).toBeLessThan(100);
+    expect(
+      swappedAudit.metricChecks.find(
+        (m) => m.label === "Strategy Annualized Return",
+      )?.foundInReport,
+    ).toBe(false);
+    expect(
+      swappedAudit.metricChecks.find(
+        (m) => m.label === "Benchmark Annualized Return",
+      )?.foundInReport,
+    ).toBe(false);
+
+    // 3. Accurate strategy & benchmark annualized returns in prose and table pass at 100%
+    const accurateAnnReport = [
+      ...baseGoodReport,
+      `- 策略年化收益率为 ${stratAnn}（约 -0.5931%），基准年化收益率为 ${benchAnn}。`,
+      "| 指标 | 策略 | 基准 |",
+      "|---|---:|---:|",
+      `| 年化收益率 | ${stratAnn} | ${benchAnn} |`,
+    ].join("\n");
+    const okAudit = auditReportTraceability(accurateAnnReport, bt);
+    expect(okAudit.passed).toBe(true);
+    expect(okAudit.scorePct).toBe(100);
+    expect(
+      okAudit.metricChecks.find((m) => m.label === "Strategy Annualized Return")
+        ?.foundInReport,
+    ).toBe(true);
+    expect(
+      okAudit.metricChecks.find(
+        (m) => m.label === "Benchmark Annualized Return",
+      )?.foundInReport,
+    ).toBe(true);
   });
 });

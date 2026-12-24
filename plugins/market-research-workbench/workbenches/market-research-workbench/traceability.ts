@@ -828,14 +828,20 @@ export function auditReportTraceability(
 
   type MetricKey =
     | "strategyCumReturn"
+    | "strategyAnnReturn"
     | "strategyMaxDrawdown"
     | "benchmarkCumReturn"
+    | "benchmarkAnnReturn"
+    | "benchmarkMaxDrawdown"
     | "positiveSegmentRatio";
 
   const metricClaims: Record<MetricKey, MetricClaim[]> = {
     strategyCumReturn: [],
+    strategyAnnReturn: [],
     strategyMaxDrawdown: [],
     benchmarkCumReturn: [],
+    benchmarkAnnReturn: [],
+    benchmarkMaxDrawdown: [],
     positiveSegmentRatio: [],
   };
   const troughDateClaims: string[] = [];
@@ -917,6 +923,22 @@ export function auditReportTraceability(
               handledComparisonRow = true;
             }
           } else if (
+            /(?:年化收益|年化回报|年化复合|复合年化|\bannualized\s+return\b|\bcagr\b)/i.test(
+              rowLabel,
+            ) &&
+            !/(?:波动|volatility|超额|excess|夏普|sharpe)/i.test(rowLabel)
+          ) {
+            if (stratColIdx >= 0) {
+              const m = PCT_CAPTURE_RE.exec(cells[stratColIdx]);
+              if (m) pushClaim("strategyAnnReturn", parsePctClaim(`${m[1]}%`));
+              handledComparisonRow = true;
+            }
+            if (benchColIdx >= 0) {
+              const m = PCT_CAPTURE_RE.exec(cells[benchColIdx]);
+              if (m) pushClaim("benchmarkAnnReturn", parsePctClaim(`${m[1]}%`));
+              handledComparisonRow = true;
+            }
+          } else if (
             /(?:最大回撤|max(?:imum)?\s*drawdown)/i.test(rowLabel) &&
             !/(?:谷底|日期|date|trough|peak|峰值)/i.test(rowLabel)
           ) {
@@ -924,6 +946,12 @@ export function auditReportTraceability(
               const m = PCT_CAPTURE_RE.exec(cells[stratColIdx]);
               if (m)
                 pushClaim("strategyMaxDrawdown", parsePctClaim(`${m[1]}%`));
+              handledComparisonRow = true;
+            }
+            if (benchColIdx >= 0) {
+              const m = PCT_CAPTURE_RE.exec(cells[benchColIdx]);
+              if (m)
+                pushClaim("benchmarkMaxDrawdown", parsePctClaim(`${m[1]}%`));
               handledComparisonRow = true;
             }
           } else if (
@@ -979,6 +1007,33 @@ export function auditReportTraceability(
               const m = PCT_CAPTURE_RE.exec(valCell);
               if (m) pushClaim("benchmarkCumReturn", parsePctClaim(`${m[1]}%`));
             } else if (
+              /(?:年化收益|年化回报|年化复合|复合年化|\bannualized\s+return\b|\bcagr\b)/i.test(
+                h,
+              ) &&
+              !/(?:基准|买入持有|benchmark|buy[-\s]*and[-\s]*hold|波动|volatility|超额|excess|夏普|sharpe)/i.test(
+                h,
+              )
+            ) {
+              const m = PCT_CAPTURE_RE.exec(valCell);
+              if (m) pushClaim("strategyAnnReturn", parsePctClaim(`${m[1]}%`));
+            } else if (
+              /(?:基准|买入持有|benchmark|buy[-\s]*and[-\s]*hold)/i.test(h) &&
+              /(?:年化|annualized|\bcagr\b)/i.test(h) &&
+              !/(?:策略|strategy|波动|volatility|超额|excess|夏普|sharpe)/i.test(
+                h,
+              )
+            ) {
+              const m = PCT_CAPTURE_RE.exec(valCell);
+              if (m) pushClaim("benchmarkAnnReturn", parsePctClaim(`${m[1]}%`));
+            } else if (
+              /(?:基准|买入持有|benchmark|buy[-\s]*and[-\s]*hold)/i.test(h) &&
+              /(?:最大回撤|max(?:imum)?\s*drawdown)/i.test(h) &&
+              !/(?:谷底|日期|date)/i.test(h)
+            ) {
+              const m = PCT_CAPTURE_RE.exec(valCell);
+              if (m)
+                pushClaim("benchmarkMaxDrawdown", parsePctClaim(`${m[1]}%`));
+            } else if (
               /(?:最大回撤|max(?:imum)?\s*drawdown)/i.test(h) &&
               !/(?:基准|benchmark|段内|持有段|谷底|日期|date)/i.test(h)
             ) {
@@ -1029,6 +1084,32 @@ export function auditReportTraceability(
           pushClaim("benchmarkCumReturn", parsePctClaim(`${firstPct[1]}%`));
         } else if (
           firstPct &&
+          /(?:年化收益|年化回报|年化复合|复合年化|\bannualized\s+return\b|\bcagr\b)/i.test(
+            label,
+          ) &&
+          !/(?:基准|买入持有|benchmark|buy[-\s]*and[-\s]*hold|超额|excess|波动|volatility|夏普|sharpe)/i.test(
+            label,
+          )
+        ) {
+          pushClaim("strategyAnnReturn", parsePctClaim(`${firstPct[1]}%`));
+        } else if (
+          firstPct &&
+          /(?:基准|买入持有|benchmark|buy[-\s]*and[-\s]*hold)/i.test(label) &&
+          /(?:年化|annualized|\bcagr\b)/i.test(label) &&
+          !/(?:策略|strategy|超额|excess|波动|volatility|夏普|sharpe)/i.test(
+            label,
+          )
+        ) {
+          pushClaim("benchmarkAnnReturn", parsePctClaim(`${firstPct[1]}%`));
+        } else if (
+          firstPct &&
+          /(?:基准|买入持有|benchmark|buy[-\s]*and[-\s]*hold)/i.test(label) &&
+          /(?:最大回撤|max(?:imum)?\s*drawdown)/i.test(label) &&
+          !/(?:谷底|日期|date)/i.test(label)
+        ) {
+          pushClaim("benchmarkMaxDrawdown", parsePctClaim(`${firstPct[1]}%`));
+        } else if (
+          firstPct &&
           /(?:最大回撤|max(?:imum)?\s*drawdown)/i.test(label) &&
           !/(?:基准|benchmark|段内|持有段|谷底|日期|date)/i.test(label)
         ) {
@@ -1062,7 +1143,11 @@ export function auditReportTraceability(
       const sentenceMentionsCumReturn =
         /(?:累计收益|总收益|区间收益|cumulative\s+return|total\s+return)/i.test(
           sentence,
-        ) && !/(?:年化|annualized)/i.test(sentence);
+        ) && !/(?:年化|annualized|\bcagr\b)/i.test(sentence);
+      const sentenceMentionsAnnReturn =
+        /(?:年化收益|年化回报|年化复合|复合年化|\bannualized\s+return\b|\bcagr\b)/i.test(
+          sentence,
+        ) && !/(?:波动|volatility)/i.test(sentence);
 
       // Split into sub-clauses on Chinese/ASCII commas for clean scoped matching
       const clauses = sentence
@@ -1128,13 +1213,87 @@ export function auditReportTraceability(
             }
             // Require either explicit return word OR verb/punctuation/short-clause proximity (e.g. "基准为 +88.44%", "基准 +88.44%")
             const hasNonReturnMetricInClause =
-              /(?:最大回撤|回撤|年化|波动率|夏普|上涨段占比|胜率|drawdown|annualized|volatility|sharpe|win\s*rate)/i.test(
+              /(?:最大回撤|回撤|年化|波动率|夏普|上涨段占比|胜率|drawdown|annualized|cagr|volatility|sharpe|win\s*rate)/i.test(
                 clause,
               ) && !/(?:累计收益|总收益|收益|return)/i.test(full);
             if (hasNonReturnMetricInClause) continue;
+            if (/(?:\bcagr\b)/i.test(full)) continue;
+            if (
+              sentenceMentionsAnnReturn &&
+              !sentenceMentionsCumReturn &&
+              !/(?:累计|总收益|区间|cumulative|total)/i.test(full)
+            ) {
+              continue;
+            }
             const lossCue = /(?:亏损|跌幅|下跌)/.test(full);
             pushClaim("benchmarkCumReturn", parsePctClaim(`${m[1]}%`, lossCue));
           }
+        }
+
+        // Strategy & Benchmark Annualized Return (CAGR) in prose
+        if (!isSegmentClause) {
+          const stratAnnRe =
+            /(?:(?:(?:本|该|双均线|均线|组合)?(?:策略|组合)|strategy)(?:[（(][^）)\n]{1,24}[）)])?\s*(?:的)?)?(?:复合)?(?:年化(?:收益(?:率)?|回报(?:率)?|复合收益(?:率)?)(?:[（(]\s*CAGR\s*[）)])?|\bannualized\s+return\b|\bcagr\b)\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+          for (const m of clause.matchAll(stratAnnRe)) {
+            const full = m[0];
+            const start = m.index ?? 0;
+            const before = clause.slice(Math.max(0, start - 18), start);
+            if (
+              /(?:基准|买入持有|benchmark|\bbench\b|超额|excess|alpha)/i.test(
+                before,
+              ) ||
+              /(?:基准|买入持有|benchmark|\bbench\b|超额|excess|波动|volatility)/i.test(
+                full,
+              )
+            ) {
+              continue;
+            }
+            const lossCue = /(?:亏损|跌幅|下跌)/.test(full);
+            pushClaim("strategyAnnReturn", parsePctClaim(`${m[1]}%`, lossCue));
+          }
+
+          // Compact form: "策略年化 -0.59%" / "策略年化为 +99.00%" (without repeating 收益/回报)
+          const stratAnnShortRe =
+            /(?:(?:本|该|双均线|均线|组合)?(?:策略|组合)|strategy)\s*年化(?!(?:收益|回报|复合|波动|夏普))\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+          for (const m of clause.matchAll(stratAnnShortRe)) {
+            const lossCue = /(?:亏损|跌幅|下跌)/.test(m[0]);
+            pushClaim("strategyAnnReturn", parsePctClaim(`${m[1]}%`, lossCue));
+          }
+
+          // Benchmark Annualized Return
+          const benchAnnRe =
+            /(?:(?:同期)?(?:买入持有(?:基准)?|指数基准|基准)|buy[-\s]*and[-\s]*hold(?:\s+benchmark)?|\bbench(?:mark)?\b)(?:[（(][^）)\n]{1,24}[）)])?\s*(?:的)?(?:复合)?(?:年化(?:收益(?:率)?|回报(?:率)?|复合收益(?:率)?)?(?:[（(]\s*CAGR\s*[）)])?|\bannualized\s+return\b|\bcagr\b)\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+          for (const m of clause.matchAll(benchAnnRe)) {
+            const full = m[0];
+            if (/(?:波动|volatility|超额|excess|回撤|drawdown)/i.test(full)) {
+              continue;
+            }
+            if (!/(?:年化|annualized|\bcagr\b)/i.test(full)) continue;
+            const lossCue = /(?:亏损|跌幅|下跌)/.test(full);
+            pushClaim("benchmarkAnnReturn", parsePctClaim(`${m[1]}%`, lossCue));
+          }
+
+          // Shortened forms when sentence establishes Annualized Return context
+          // e.g. "年化收益率方面，策略为 +99.00%，基准为 +5.00%。"
+          if (sentenceMentionsAnnReturn && !sentenceMentionsCumReturn) {
+            const shortStratAnnRe =
+              /(?:^|[\s（(vs/／])(?:本?策略|strategy)(?:[（(][^）)\n]{1,20}[）)])?\s*(?:为|是|达|达到|录得|约|约为|:|：|=)\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+            for (const m of clause.matchAll(shortStratAnnRe)) {
+              pushClaim("strategyAnnReturn", parsePctClaim(`${m[1]}%`));
+            }
+            const shortBenchAnnRe =
+              /(?:^|[\s（(vs/／])(?:同期)?(?:买入持有|基准|benchmark)(?:[（(][^）)\n]{1,20}[）)])?\s*(?:为|是|达|达到|录得|约|约为|:|：|=)\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+            for (const m of clause.matchAll(shortBenchAnnRe)) {
+              pushClaim("benchmarkAnnReturn", parsePctClaim(`${m[1]}%`));
+            }
+          }
+        }
+
+        // Benchmark Max Drawdown (when explicitly stated)
+        const benchDdRe =
+          /(?:(?:同期)?(?:买入持有(?:基准)?|基准)|benchmark|buy[-\s]*and[-\s]*hold(?:\s+benchmark)?)\s*(?:的)?(?:最大回撤(?:率|幅度)?|max(?:imum)?\s+drawdown)\s*(?:为|是|达|达到|高达|约|约为|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+        for (const m of clause.matchAll(benchDdRe)) {
+          pushClaim("benchmarkMaxDrawdown", parsePctClaim(`${m[1]}%`));
         }
 
         // Strategy Max Drawdown (exclude explicit benchmark or holding-segment drawdowns)
@@ -1330,6 +1489,34 @@ export function auditReportTraceability(
     ),
     evalTroughDateMetric(),
   ];
+
+  if (metricClaims.strategyAnnReturn.length > 0) {
+    metricChecks.push(
+      evalSignedReturnMetric(
+        "Strategy Annualized Return",
+        bt.strategy.annualizedReturn,
+        metricClaims.strategyAnnReturn,
+      ),
+    );
+  }
+  if (metricClaims.benchmarkAnnReturn.length > 0) {
+    metricChecks.push(
+      evalSignedReturnMetric(
+        "Benchmark Annualized Return",
+        bt.benchmark.annualizedReturn,
+        metricClaims.benchmarkAnnReturn,
+      ),
+    );
+  }
+  if (metricClaims.benchmarkMaxDrawdown.length > 0) {
+    metricChecks.push(
+      evalDrawdownMetric(
+        "Benchmark Max Drawdown",
+        bt.benchmark.maxDrawdown,
+        metricClaims.benchmarkMaxDrawdown,
+      ),
+    );
+  }
 
   const verifiedCitationCount = citations.filter((c) => c.verified).length;
   const unverifiedCitationCount = citations.filter((c) => !c.verified).length;
