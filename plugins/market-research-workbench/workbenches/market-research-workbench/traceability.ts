@@ -857,7 +857,7 @@ export function auditReportTraceability(
   const BENCH_COL_RE = /(?:基准|买入持有|benchmark|buy[-\s]*and[-\s]*hold)/i;
   const EXCESS_COL_RE = /(?:超额|excess|alpha|差值|diff)/i;
 
-  const PCT_CAPTURE_RE = /([+-−]?\s*\d+(?:\.\d+)?)\s*%/;
+  const PCT_CAPTURE_RE = /([+−-]?\s*\d+(?:\.\d+)?)\s*%/;
 
   const lines = markdown.split(/\r?\n/);
   let activeHeaders: string[] | null = null;
@@ -1168,7 +1168,7 @@ export function auditReportTraceability(
         if (!isAnnualClause && !isSegmentClause) {
           // Strategy Cumulative Return
           const stratCumRe =
-            /(?:(?:本|该|双均线|均线|组合)?(?:策略|组合)|strategy)(?:[（(][^）)\n]{1,24}[）)])?\s*(?:的)?(?:累计收益(?:率)?|总收益(?:率)?|区间收益(?:率)?|累计(?:亏损|跌幅)|收益(?:率)?|\bcumulative\s+return\b|\btotal\s+return\b)\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+            /(?:(?:本|该|双均线|均线|组合)?(?:策略|组合)|strategy)(?:[（(][^）)\n]{1,24}[）)])?\s*(?:的)?(?:累计收益(?:率)?|总收益(?:率)?|区间收益(?:率)?|累计(?:亏损|跌幅)|收益(?:率)?|\bcumulative\s+return\b|\btotal\s+return\b)\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+−-]?\s*\d+(?:\.\d+)?)\s*%/gi;
           for (const m of clause.matchAll(stratCumRe)) {
             const full = m[0];
             if (/(?:年化|annualized|超额|excess|基准|benchmark)/i.test(full)) {
@@ -1182,7 +1182,7 @@ export function auditReportTraceability(
           // e.g. "累计收益方面，策略为 -8.14%，基准为 +88.44%。"
           if (sentenceMentionsCumReturn) {
             const shortStratRe =
-              /(?:^|[\s（(vs/／])(?:本?策略|strategy)(?:[（(][^）)\n]{1,20}[）)])?\s*(?:为|是|达|达到|录得|:|：|=)\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+              /(?:^|[\s（(vs/／])(?:本?策略|strategy)(?:[（(][^）)\n]{1,20}[）)])?\s*(?:为|是|达|达到|录得|:|：|=)\s*([+−-]?\s*\d+(?:\.\d+)?)\s*%/gi;
             for (const m of clause.matchAll(shortStratRe)) {
               pushClaim("strategyCumReturn", parsePctClaim(`${m[1]}%`));
             }
@@ -1190,7 +1190,7 @@ export function auditReportTraceability(
 
           // Benchmark Cumulative Return (handles both full "基准累计收益 +88.44%" and concise "基准为 +88.44%")
           const benchCumRe =
-            /(?:(?:同期)?(?:买入持有(?:基准)?|指数基准|基准)|buy[-\s]*and[-\s]*hold(?:\s+benchmark)?|\bbenchmark\b)(?:[（(][^）)\n]{1,24}[）)])?\s*(?:的)?(?:(?:累计|总|区间)?收益(?:率)?|\bcumulative\s+return\b|\btotal\s+return\b|\breturn\b)?\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+            /(?:(?:同期)?(?:买入持有(?:基准)?|指数基准|基准)|buy[-\s]*and[-\s]*hold(?:\s+benchmark)?|\bbenchmark\b)(?:[（(][^）)\n]{1,24}[）)])?\s*(?:的)?(?:(?:累计|总|区间)?收益(?:率)?|\bcumulative\s+return\b|\btotal\s+return\b|\breturn\b)?\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+−-]?\s*\d+(?:\.\d+)?)\s*%/gi;
           for (const m of clause.matchAll(benchCumRe)) {
             const full = m[0];
             // Guard against "基准最大回撤 -50%", "基准年化收益 +5%", "基准波动率 20%"
@@ -1233,7 +1233,7 @@ export function auditReportTraceability(
         // Strategy & Benchmark Annualized Return (CAGR) in prose
         if (!isSegmentClause) {
           const stratAnnRe =
-            /(?:(?:(?:本|该|双均线|均线|组合)?(?:策略|组合)|strategy)(?:[（(][^）)\n]{1,24}[）)])?\s*(?:的)?)?(?:复合)?(?:年化(?:收益(?:率)?|回报(?:率)?|复合收益(?:率)?)(?:[（(]\s*CAGR\s*[）)])?|\bannualized\s+return\b|\bcagr\b)\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+            /(?:(?:(?:本|该|双均线|均线|组合)?(?:策略|组合)|strategy)(?:[（(][^）)\n]{1,24}[）)])?\s*(?:的)?)?(?:复合)?(?:年化(?:收益(?:率)?|回报(?:率)?|复合收益(?:率)?)(?:[（(]\s*CAGR\s*[）)])?|\bannualized\s+return\b|\bcagr\b)\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+−-]?\s*\d+(?:\.\d+)?)\s*%/gi;
           for (const m of clause.matchAll(stratAnnRe)) {
             const full = m[0];
             const start = m.index ?? 0;
@@ -1254,7 +1254,7 @@ export function auditReportTraceability(
 
           // Compact form: "策略年化 -0.59%" / "策略年化为 +99.00%" (without repeating 收益/回报)
           const stratAnnShortRe =
-            /(?:(?:本|该|双均线|均线|组合)?(?:策略|组合)|strategy)\s*年化(?!(?:收益|回报|复合|波动|夏普))\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+            /(?:(?:本|该|双均线|均线|组合)?(?:策略|组合)|strategy)\s*年化(?!(?:收益|回报|复合|波动|夏普))\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=)?\s*([+−-]?\s*\d+(?:\.\d+)?)\s*%/gi;
           for (const m of clause.matchAll(stratAnnShortRe)) {
             const lossCue = /(?:亏损|跌幅|下跌)/.test(m[0]);
             pushClaim("strategyAnnReturn", parsePctClaim(`${m[1]}%`, lossCue));
@@ -1262,7 +1262,7 @@ export function auditReportTraceability(
 
           // Benchmark Annualized Return
           const benchAnnRe =
-            /(?:(?:同期)?(?:买入持有(?:基准)?|指数基准|基准)|buy[-\s]*and[-\s]*hold(?:\s+benchmark)?|\bbench(?:mark)?\b)(?:[（(][^）)\n]{1,24}[）)])?\s*(?:的)?(?:复合)?(?:年化(?:收益(?:率)?|回报(?:率)?|复合收益(?:率)?)?(?:[（(]\s*CAGR\s*[）)])?|\bannualized\s+return\b|\bcagr\b)\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+            /(?:(?:同期)?(?:买入持有(?:基准)?|指数基准|基准)|buy[-\s]*and[-\s]*hold(?:\s+benchmark)?|\bbench(?:mark)?\b)(?:[（(][^）)\n]{1,24}[）)])?\s*(?:的)?(?:复合)?(?:年化(?:收益(?:率)?|回报(?:率)?|复合收益(?:率)?)?(?:[（(]\s*CAGR\s*[）)])?|\bannualized\s+return\b|\bcagr\b)\s*(?:为|是|达|达到|录得|约|约为|亏损|下跌|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+−-]?\s*\d+(?:\.\d+)?)\s*%/gi;
           for (const m of clause.matchAll(benchAnnRe)) {
             const full = m[0];
             if (/(?:波动|volatility|超额|excess|回撤|drawdown)/i.test(full)) {
@@ -1277,12 +1277,12 @@ export function auditReportTraceability(
           // e.g. "年化收益率方面，策略为 +99.00%，基准为 +5.00%。"
           if (sentenceMentionsAnnReturn && !sentenceMentionsCumReturn) {
             const shortStratAnnRe =
-              /(?:^|[\s（(vs/／])(?:本?策略|strategy)(?:[（(][^）)\n]{1,20}[）)])?\s*(?:为|是|达|达到|录得|约|约为|:|：|=)\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+              /(?:^|[\s（(vs/／])(?:本?策略|strategy)(?:[（(][^）)\n]{1,20}[）)])?\s*(?:为|是|达|达到|录得|约|约为|:|：|=)\s*([+−-]?\s*\d+(?:\.\d+)?)\s*%/gi;
             for (const m of clause.matchAll(shortStratAnnRe)) {
               pushClaim("strategyAnnReturn", parsePctClaim(`${m[1]}%`));
             }
             const shortBenchAnnRe =
-              /(?:^|[\s（(vs/／])(?:同期)?(?:买入持有|基准|benchmark)(?:[（(][^）)\n]{1,20}[）)])?\s*(?:为|是|达|达到|录得|约|约为|:|：|=)\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+              /(?:^|[\s（(vs/／])(?:同期)?(?:买入持有|基准|benchmark)(?:[（(][^）)\n]{1,20}[）)])?\s*(?:为|是|达|达到|录得|约|约为|:|：|=)\s*([+−-]?\s*\d+(?:\.\d+)?)\s*%/gi;
             for (const m of clause.matchAll(shortBenchAnnRe)) {
               pushClaim("benchmarkAnnReturn", parsePctClaim(`${m[1]}%`));
             }
@@ -1291,7 +1291,7 @@ export function auditReportTraceability(
 
         // Benchmark Max Drawdown (when explicitly stated)
         const benchDdRe =
-          /(?:(?:同期)?(?:买入持有(?:基准)?|基准)|benchmark|buy[-\s]*and[-\s]*hold(?:\s+benchmark)?)\s*(?:的)?(?:最大回撤(?:率|幅度)?|max(?:imum)?\s+drawdown)\s*(?:为|是|达|达到|高达|约|约为|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+          /(?:(?:同期)?(?:买入持有(?:基准)?|基准)|benchmark|buy[-\s]*and[-\s]*hold(?:\s+benchmark)?)\s*(?:的)?(?:最大回撤(?:率|幅度)?|max(?:imum)?\s+drawdown)\s*(?:为|是|达|达到|高达|约|约为|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+−-]?\s*\d+(?:\.\d+)?)\s*%/gi;
         for (const m of clause.matchAll(benchDdRe)) {
           pushClaim("benchmarkMaxDrawdown", parsePctClaim(`${m[1]}%`));
         }
@@ -1303,7 +1303,7 @@ export function auditReportTraceability(
           )
         ) {
           const ddRe =
-            /(?:(?:本|该)?(?:策略|组合)?(?:[（(][^）)\n]{1,20}[）)])?\s*最大回撤(?:率|幅度)?|(?:strategy\s+)?max(?:imum)?\s+drawdown)\s*(?:为|是|达|达到|高达|约|约为|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+            /(?:(?:本|该)?(?:策略|组合)?(?:[（(][^）)\n]{1,20}[）)])?\s*最大回撤(?:率|幅度)?|(?:strategy\s+)?max(?:imum)?\s+drawdown)\s*(?:为|是|达|达到|高达|约|约为|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+−-]?\s*\d+(?:\.\d+)?)\s*%/gi;
           for (const m of clause.matchAll(ddRe)) {
             const start = m.index ?? 0;
             const before = clause.slice(Math.max(0, start - 14), start);
@@ -1316,7 +1316,7 @@ export function auditReportTraceability(
 
         // Positive Holding-Segment Ratio
         const posRatioRe =
-          /(?:(?:完整)?(?:持有段)?(?:上涨段占比|正收益(?:持有)?段占比|盈利(?:持有)?段占比|胜率)|\bpositive\s+(?:holding[-\s]?)?segment\s+ratio\b|\bwinning\s+segment\s+ratio\b|\bwin\s*rate\b)\s*(?:为|是|达|达到|约|约为|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/gi;
+          /(?:(?:完整)?(?:持有段)?(?:上涨段占比|正收益(?:持有)?段占比|盈利(?:持有)?段占比|胜率)|\bpositive\s+(?:holding[-\s]?)?segment\s+ratio\b|\bwinning\s+segment\s+ratio\b|\bwin\s*rate\b)\s*(?:为|是|达|达到|约|约为|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+−-]?\s*\d+(?:\.\d+)?)\s*%/gi;
         for (const m of clause.matchAll(posRatioRe)) {
           pushClaim("positiveSegmentRatio", parsePctClaim(`${m[1]}%`));
         }
@@ -1527,13 +1527,15 @@ export function auditReportTraceability(
   };
 
   const GLOBAL_KPI_CUTOFF_RE =
-    /(?:(?:本|该|双均线|均线|组合)?策略(?:的)?(?:累计|总|区间|年化)|基准(?:的)?(?:累计|总|区间|年化|最大回撤)|(?:策略|整体|组合)?最大回撤|上涨段占比|正收益(?:持有)?段占比|盈利(?:持有)?段占比|\bstrategy\s+(?:cumulative|annualized|max)|\bbenchmark\b|\bpositive\s+(?:holding[-\s]?)?segment\s+ratio\b|\bwin\s*rate\b)/i;
+    /(?:(?:本|该|双均线|均线|组合)?策略(?:的)?(?:累计|总|区间|年化|年度|超额)|基准(?:的)?(?:累计|总|区间|年化|年度|涨幅|跌幅|下跌|收益|最大回撤)|(?:策略|整体|组合)?最大回撤|上涨段占比|正收益(?:持有)?段占比|盈利(?:持有)?段占比|高?失败率|亏损率|亏损段|胜率|超额收益|年度收益|\bstrategy\s+(?:cumulative|annualized|max)|\bbenchmark\b|\bexcess\s+return\b|\bfailure\s+rate\b|\bloss\s+rate\b|\bpositive\s+(?:holding[-\s]?)?segment\s+ratio\b|\bwin\s*rate\b)/i;
   const NON_SEG_RETURN_PCT_RE =
-    /(?:占比|胜率|仓位|回撤|波动|手续费|滑点|费率|比例|drawdown|ratio|win\s*rate|volatility|exposure|commission|slippage)\s*(?:为|是|达|约|:|：|=)?\s*$/i;
+    /(?:占比|胜率|失败率|亏损率|仓位|回撤|波动|手续费|滑点|费率|比例|超额(?:收益)?|年度(?:收益|涨幅|跌幅)?|基准(?:涨幅|跌幅|收益)?|年化|drawdown|ratio|win\s*rate|failure\s*rate|loss\s*rate|volatility|exposure|commission|slippage|excess|annual|benchmark)\s*(?:为|是|达|约|:|：|=|（|\()?\s*$/i;
+  const NON_SEG_RETURN_AFTER_RE =
+    /^\s*(?:的)?(?:亏损段|上涨段|盈利段|正收益段|持有段|胜率|失败率|仓位|回撤|segments?|trades?|win\s*rate|loss\s*rate)/i;
   const SEG_DATE_RANGE_RE =
     /\b((?:19|20)\d{2}-\d{2}-\d{2})\b\s*(?:至|到|~|～|—|–|->|→|\bto\b|-)\s*\b((?:19|20)\d{2}-\d{2}-\d{2})\b/gi;
   const SEG_SINGLE_DATE_RE = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/g;
-  const SEG_PCT_GLOBAL_RE = /([+-−]?\s*\d+(?:\.\d+)?)\s*%/g;
+  const SEG_PCT_GLOBAL_RE = /([+−-]?\s*\d+(?:\.\d+)?)\s*%/g;
 
   const verifySegmentSpan = (
     segId: string,
@@ -1616,7 +1618,16 @@ export function auditReportTraceability(
       for (const pm of spanText.matchAll(SEG_PCT_GLOBAL_RE)) {
         const pIdx = pm.index ?? 0;
         const before = spanText.slice(Math.max(0, pIdx - 18), pIdx);
-        if (NON_SEG_RETURN_PCT_RE.test(before)) continue;
+        const afterPct = spanText.slice(
+          pIdx + pm[0].length,
+          Math.min(spanText.length, pIdx + pm[0].length + 12),
+        );
+        if (
+          NON_SEG_RETURN_PCT_RE.test(before) ||
+          NON_SEG_RETURN_AFTER_RE.test(afterPct)
+        ) {
+          continue;
+        }
         const lossCue =
           /(?:亏损|跌幅|下跌|回落|损失|loss|drop)\s*(?:为|是|达|约|:|：|=)?\s*$/i.test(
             before,
@@ -1641,9 +1652,24 @@ export function auditReportTraceability(
   };
 
   let segTableHeaders: string[] | null = null;
+  let activeBlockSegId: string | null = null;
+  const SEG_BLOCK_HEAD_RE =
+    /^\s*(?:#{1,6}\s+)?(?:[-*+•]\s+)?(?:\d+[.、)）]\s*)?(?:最[佳差坏好]\s*|第\s*\d+\s*段\s*|持有段\s*|segment\s*)?H-\d{2,}\b/i;
+  const SEG_ATTR_LINE_RE =
+    /^\s*(?:[-*+•]\s+|(?:交易编号|持有区间|持有期|区间|起止|日期|收益率|收益|盈亏|买入|卖出|period|dates?|return|pnl|entry|exit)\s*[:：])/i;
+  const SEG_NARRATIVE_LABEL_RE =
+    /(?:归因|分析|说明|总结|背景|点评|remarks?|analysis|notes?)/i;
+  const SEG_DATE_ATTR_RE =
+    /(?:持有区间|持有期|起止|区间|日期|交易编号|买入|卖出|入场|出场|period|dates?|entry|exit|window)/i;
+  const SEG_RETURN_ATTR_RE =
+    /(?:收益率|收益|盈亏|涨幅|跌幅|亏损|return|pnl|gain|loss)/i;
+  const SEG_NON_RETURN_LABEL_RE =
+    /(?:基准|超额|年度|年化|回撤|胜率|占比|benchmark|excess|annual|drawdown|ratio)/i;
+
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
     if (isTableRowLine(rawLine)) {
+      activeBlockSegId = null;
       if (isTableSeparatorLine(rawLine)) continue;
       if (i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
         segTableHeaders = splitMarkdownTableRow(rawLine).map((h) =>
@@ -1718,6 +1744,56 @@ export function auditReportTraceability(
 
     segTableHeaders = null;
     const cleanLine = stripMd(rawLine);
+    const trimmedClean = cleanLine.trim();
+    if (trimmedClean.length === 0) {
+      continue;
+    }
+    if (/^\s*[-*_]{3,}\s*$/.test(rawLine)) {
+      activeBlockSegId = null;
+      continue;
+    }
+    const lineSegIds = Array.from(
+      new Set(
+        Array.from(cleanLine.matchAll(/\b(H-\d{2,})\b/g)).map((m) => m[1]),
+      ),
+    );
+    const isMarkdownHeading = /^\s*#{1,6}\s+/.test(rawLine);
+    if (lineSegIds.length === 1 && segMap.has(lineSegIds[0])) {
+      if (
+        isMarkdownHeading ||
+        (trimmedClean.length <= 80 && SEG_BLOCK_HEAD_RE.test(trimmedClean))
+      ) {
+        activeBlockSegId = lineSegIds[0];
+      } else {
+        activeBlockSegId = null;
+      }
+    } else if (lineSegIds.length > 1 || isMarkdownHeading) {
+      activeBlockSegId = null;
+    } else if (activeBlockSegId) {
+      if (SEG_ATTR_LINE_RE.test(trimmedClean)) {
+        const labelPrefix =
+          trimmedClean.replace(/^[-*+•]\s+/, "").split(/[:：]/)[0] ?? "";
+        if (!SEG_NARRATIVE_LABEL_RE.test(labelPrefix)) {
+          const checkDateAttr =
+            SEG_DATE_ATTR_RE.test(labelPrefix) ||
+            /\b(?:19|20)\d{2}-\d{2}-\d{2}\b/.test(trimmedClean);
+          const checkRetAttr =
+            SEG_RETURN_ATTR_RE.test(labelPrefix) &&
+            !SEG_NON_RETURN_LABEL_RE.test(labelPrefix);
+          if (checkDateAttr || checkRetAttr) {
+            verifySegmentSpan(
+              activeBlockSegId,
+              trimmedClean,
+              checkDateAttr,
+              checkRetAttr,
+            );
+          }
+        }
+        continue;
+      }
+      activeBlockSegId = null;
+    }
+
     const sentences = cleanLine
       .split(/(?<=[。；;!！?？])/)
       .filter((s) => s.trim().length > 0);

@@ -460,4 +460,44 @@ describe("Report traceability auditor & Agent JSON extraction", () => {
       true,
     );
   });
+
+  it("flags falsified H-005 return or dates inside multi-line bullet blocks while ignoring unrelated loss-segment ratio prose", async () => {
+    const bt = await buildBacktest();
+    const cleanBlockReport = [
+      "# DSH 第 10 章复盘",
+      "策略累计收益 -8.14%，策略年化收益率 -0.59%，基准累计收益 +88.44%，基准年化收益率 +4.54%，最大回撤 -59.82%（2015-06-12 至 2025-04-07），上涨段占比 33.3%。",
+      "",
+      "**1. H-005 (亏损最大)**",
+      "*   **交易编号**：买入 T-009 / 卖出 T-010",
+      "*   **持有区间**：2013-05-22 至 2013-06-28",
+      "*   **收益率**：**-14.67%**",
+      "*   **归因分析**：2013 年基准上涨 +5.21%，策略大幅亏损。",
+      "",
+      "尽管策略在 2014-2015 年捕捉到了主要牛市（H-009），但其在震荡市和熊市中的高失败率（66.7% 亏损段）严重侵蚀了利润。",
+    ].join("\n");
+
+    const cleanAudit = auditReportTraceability(cleanBlockReport, bt);
+    expect(cleanAudit.passed).toBe(true);
+    expect(cleanAudit.scorePct).toBe(100);
+    expect(cleanAudit.unverifiedCitationCount).toBe(0);
+
+    const badRetBlock = cleanBlockReport.replace("**-14.67%**", "**+99.00%**");
+    const badRetAudit = auditReportTraceability(badRetBlock, bt);
+    expect(badRetAudit.passed).toBe(false);
+    expect(badRetAudit.scorePct).toBeLessThan(100);
+    const h5Ret = badRetAudit.citations.find((c) => c.token === "H-005");
+    expect(h5Ret?.verified).toBe(false);
+    expect(h5Ret?.detail).toContain("待复核");
+
+    const badDateBlock = cleanBlockReport.replace(
+      "2013-05-22 至 2013-06-28",
+      "2014-07-03 至 2015-07-10",
+    );
+    const badDateAudit = auditReportTraceability(badDateBlock, bt);
+    expect(badDateAudit.passed).toBe(false);
+    expect(badDateAudit.scorePct).toBeLessThan(100);
+    const h5Date = badDateAudit.citations.find((c) => c.token === "H-005");
+    expect(h5Date?.verified).toBe(false);
+    expect(h5Date?.detail).toContain("待复核");
+  });
 });
