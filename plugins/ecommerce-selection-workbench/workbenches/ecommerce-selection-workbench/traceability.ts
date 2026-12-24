@@ -621,6 +621,60 @@ function extractSkuMetricClaims(
     checks.push({ metric, claimed, expected, verified });
   };
 
+  const checkBreakEvenUnits = (
+    kind: "gross" | "net" | "either",
+    val: number,
+  ): void => {
+    if (!sim || !Number.isFinite(val)) return;
+    if (kind === "gross") {
+      if (sim.grossBreakEvenUnits30d === null) {
+        addCheck(
+          "Gross Break-Even Units",
+          String(val),
+          sim.grossBreakEvenStatus,
+          false,
+        );
+      } else {
+        addCheck(
+          "Gross Break-Even Units",
+          String(val),
+          String(sim.grossBreakEvenUnits30d),
+          val === sim.grossBreakEvenUnits30d,
+        );
+      }
+      return;
+    }
+    if (kind === "net") {
+      if (sim.netBreakEvenUnits30d === null) {
+        addCheck(
+          "Net Break-Even Units",
+          String(val),
+          sim.netBreakEvenStatus,
+          false,
+        );
+      } else {
+        addCheck(
+          "Net Break-Even Units",
+          String(val),
+          String(sim.netBreakEvenUnits30d),
+          val === sim.netBreakEvenUnits30d,
+        );
+      }
+      return;
+    }
+    const okGross =
+      sim.grossBreakEvenUnits30d !== null && val === sim.grossBreakEvenUnits30d;
+    const okNet =
+      sim.netBreakEvenUnits30d !== null && val === sim.netBreakEvenUnits30d;
+    const expected =
+      sim.grossBreakEvenUnits30d !== null
+        ? String(sim.grossBreakEvenUnits30d)
+        : sim.netBreakEvenUnits30d !== null
+          ? String(sim.netBreakEvenUnits30d)
+          : sim.grossBreakEvenStatus;
+    addCheck("Break-Even Units", String(val), expected, okGross || okNet);
+  };
+
   // 1. Structured Markdown table cell checks (exact header-to-column binding)
   const proseParts: string[] = [];
   if (stmt.tableCells) {
@@ -651,7 +705,7 @@ function extractSkuMetricClaims(
       } else if (
         pctMatch &&
         /(?:毛利率|毛利|gross\s*margin)/i.test(h) &&
-        !/(?:加权|组合|weighted|portfolio)/i.test(h)
+        !/(?:加权|组合|weighted|portfolio|保本|break[- ]?even)/i.test(h)
       ) {
         const val = Number(pctMatch[1]);
         addCheck(
@@ -678,7 +732,8 @@ function extractSkuMetricClaims(
         );
       } else if (
         pctMatch &&
-        /(?:净贡献率|净利率|net\s*(?:contribution\s*)?margin)/i.test(h)
+        /(?:净贡献率|净利率|net\s*(?:contribution\s*)?margin)/i.test(h) &&
+        !/(?:保本|break[- ]?even)/i.test(h)
       ) {
         const val = Number(pctMatch[1]);
         const isPost = /(?:折后|促销|post|promo)/i.test(h);
@@ -693,29 +748,110 @@ function extractSkuMetricClaims(
           pctClose(val, expectedRate),
         );
       } else if (
-        pctMatch &&
-        /(?:保本.*增幅|break.?even.*lift|grossbe|netbe)/i.test(h)
+        /(?:保本|break[- ]?even|gross\s*be|net\s*be|grossbe|netbe)/i.test(h)
       ) {
         if (sim) {
-          const val = Number(pctMatch[1]);
-          const okGross =
-            sim.grossBreakEvenLiftPct !== null &&
-            pctClose(val, sim.grossBreakEvenLiftPct, 0.5);
-          const okNet =
-            sim.netBreakEvenLiftPct !== null &&
-            pctClose(val, sim.netBreakEvenLiftPct, 0.5);
-          const expected =
-            sim.grossBreakEvenLiftPct !== null
-              ? fmtSignedPct(sim.grossBreakEvenLiftPct)
-              : sim.netBreakEvenLiftPct !== null
-                ? fmtSignedPct(sim.netBreakEvenLiftPct)
-                : sim.grossBreakEvenStatus;
-          addCheck(
-            "Break-Even Lift",
-            `${val >= 0 ? "+" : ""}${val}%`,
-            expected,
-            okGross || okNet,
-          );
+          const isPairedGrossNet =
+            /(?:毛利.*(?:\/|／|与|和|、).*净(?:贡献|利)|gross.*(?:\/|&|and).*net)/i.test(
+              h,
+            );
+          const isExplicitNet =
+            !isPairedGrossNet &&
+            /(?:净贡献|净利|净利润|\bnet\b|netbe)/i.test(h) &&
+            !/(?:毛利|\bgross\b|grossbe)/i.test(h);
+          const isExplicitGross =
+            !isPairedGrossNet &&
+            /(?:毛利|\bgross\b|grossbe)/i.test(h) &&
+            !/(?:净贡献|净利|净利润|\bnet\b|netbe)/i.test(h);
+          const kind: "gross" | "net" | "either" = isExplicitNet
+            ? "net"
+            : isExplicitGross
+              ? "gross"
+              : "either";
+
+          if (pctMatch) {
+            const val = Number(pctMatch[1]);
+            if (kind === "gross") {
+              const ok =
+                sim.grossBreakEvenLiftPct !== null &&
+                pctClose(val, sim.grossBreakEvenLiftPct, 0.5);
+              addCheck(
+                "Gross Break-Even Lift",
+                `${val >= 0 ? "+" : ""}${val}%`,
+                sim.grossBreakEvenLiftPct !== null
+                  ? fmtSignedPct(sim.grossBreakEvenLiftPct)
+                  : sim.grossBreakEvenStatus,
+                ok,
+              );
+            } else if (kind === "net") {
+              const ok =
+                sim.netBreakEvenLiftPct !== null &&
+                pctClose(val, sim.netBreakEvenLiftPct, 0.5);
+              addCheck(
+                "Net Break-Even Lift",
+                `${val >= 0 ? "+" : ""}${val}%`,
+                sim.netBreakEvenLiftPct !== null
+                  ? fmtSignedPct(sim.netBreakEvenLiftPct)
+                  : sim.netBreakEvenStatus,
+                ok,
+              );
+            } else {
+              const okGross =
+                sim.grossBreakEvenLiftPct !== null &&
+                pctClose(val, sim.grossBreakEvenLiftPct, 0.5);
+              const okNet =
+                sim.netBreakEvenLiftPct !== null &&
+                pctClose(val, sim.netBreakEvenLiftPct, 0.5);
+              const expected =
+                sim.grossBreakEvenLiftPct !== null
+                  ? fmtSignedPct(sim.grossBreakEvenLiftPct)
+                  : sim.netBreakEvenLiftPct !== null
+                    ? fmtSignedPct(sim.netBreakEvenLiftPct)
+                    : sim.grossBreakEvenStatus;
+              addCheck(
+                "Break-Even Lift",
+                `${val >= 0 ? "+" : ""}${val}%`,
+                expected,
+                okGross || okNet,
+              );
+            }
+            // Combined lift + units cells such as "+28.30% (1,437 件)" or "+28.30% / 1,437 units"
+            const withoutPct = rawCell.replace(/[+-]?\d+(?:\.\d+)?\s*%/g, " ");
+            const parenOrUnitMatch =
+              /[（(]\s*(?:约|需|目标)?\s*(\d+(?:,\d{3})*)\s*(?:件|台|套|个|只|单|u\b|units?\b|pcs?\b)?\s*[）)]|(\d+(?:,\d{3})*)\s*(?:件|台|套|个|只|单|u\b|units?\b|pcs?\b)/i.exec(
+                withoutPct,
+              );
+            const unitRaw = parenOrUnitMatch?.[1] ?? parenOrUnitMatch?.[2];
+            if (unitRaw) {
+              checkBreakEvenUnits(kind, Number(unitRaw.replace(/,/g, "")));
+            }
+          } else if (isPairedGrossNet) {
+            const pairMatch =
+              /(\d+(?:,\d{3})*)(?:\s*(?:件|台|套|个|只|单|u\b|units?\b))?\s*(?:\/|／|与|和|、)\s*(\d+(?:,\d{3})*)(?:\s*(?:件|台|套|个|只|单|u\b|units?\b))?/i.exec(
+                rawCell,
+              );
+            if (pairMatch) {
+              checkBreakEvenUnits(
+                "gross",
+                Number(pairMatch[1].replace(/,/g, "")),
+              );
+              checkBreakEvenUnits(
+                "net",
+                Number(pairMatch[2].replace(/,/g, "")),
+              );
+            }
+          } else if (!/(?:倍数|multiplier|状态|status|覆盖|cover)/i.test(h)) {
+            const unitsCellMatch =
+              /^(\d+(?:,\d{3})*)(?:\s*(?:件|台|套|个|只|单|u\b|units?\b|pcs?\b))?$/i.exec(
+                rawCell,
+              );
+            if (unitsCellMatch) {
+              checkBreakEvenUnits(
+                kind,
+                Number(unitsCellMatch[1].replace(/,/g, "")),
+              );
+            }
+          }
         }
       } else if (
         !pctMatch &&
@@ -938,30 +1074,134 @@ function extractSkuMetricClaims(
       );
     }
 
-    // 2d. Break-even lift %
+    // 2d. Break-even lift % and break-even units (split by gross profit vs net contribution)
     if (sim) {
       for (const m of text.matchAll(
-        /(?:保本(?:销量)?增幅|break.?even\s*lift)\s*(?:仅|需|为|是|达|约|[:：=])?\s*([+-]?\d+(?:\.\d+)?)\s*%/gi,
+        /(?:(?:毛利(?:口径)?|净贡献(?:口径)?|净利(?:润)?(?:口径)?|\bgross\s+|\bnet(?:\s+contribution)?\s+)?(?:保本(?:销量)?增幅|break[- ]?even\s*lift))\s*(?:仅|需|为|是|达|约|[:：=])?\s*([+-]?\d+(?:\.\d+)?)\s*%/gi,
       )) {
+        const full = m[0];
         const val = Number(m[1]);
-        const okGross =
-          sim.grossBreakEvenLiftPct !== null &&
-          pctClose(val, sim.grossBreakEvenLiftPct, 0.5);
-        const okNet =
-          sim.netBreakEvenLiftPct !== null &&
-          pctClose(val, sim.netBreakEvenLiftPct, 0.5);
-        const expected =
-          sim.grossBreakEvenLiftPct !== null
-            ? fmtSignedPct(sim.grossBreakEvenLiftPct)
-            : sim.netBreakEvenLiftPct !== null
+        const isNet = /(?:净贡献|净利|净利润|\bnet\b)/i.test(full);
+        const isGross = !isNet && /(?:毛利|\bgross\b)/i.test(full);
+        if (isGross) {
+          const ok =
+            sim.grossBreakEvenLiftPct !== null &&
+            pctClose(val, sim.grossBreakEvenLiftPct, 0.5);
+          addCheck(
+            "Gross Break-Even Lift",
+            `${val >= 0 ? "+" : ""}${val}%`,
+            sim.grossBreakEvenLiftPct !== null
+              ? fmtSignedPct(sim.grossBreakEvenLiftPct)
+              : sim.grossBreakEvenStatus,
+            ok,
+          );
+        } else if (isNet) {
+          const ok =
+            sim.netBreakEvenLiftPct !== null &&
+            pctClose(val, sim.netBreakEvenLiftPct, 0.5);
+          addCheck(
+            "Net Break-Even Lift",
+            `${val >= 0 ? "+" : ""}${val}%`,
+            sim.netBreakEvenLiftPct !== null
               ? fmtSignedPct(sim.netBreakEvenLiftPct)
-              : sim.grossBreakEvenStatus;
-        addCheck(
-          "Break-Even Lift",
-          `${val >= 0 ? "+" : ""}${val}%`,
-          expected,
-          okGross || okNet,
-        );
+              : sim.netBreakEvenStatus,
+            ok,
+          );
+        } else {
+          const okGross =
+            sim.grossBreakEvenLiftPct !== null &&
+            pctClose(val, sim.grossBreakEvenLiftPct, 0.5);
+          const okNet =
+            sim.netBreakEvenLiftPct !== null &&
+            pctClose(val, sim.netBreakEvenLiftPct, 0.5);
+          const expected =
+            sim.grossBreakEvenLiftPct !== null
+              ? fmtSignedPct(sim.grossBreakEvenLiftPct)
+              : sim.netBreakEvenLiftPct !== null
+                ? fmtSignedPct(sim.netBreakEvenLiftPct)
+                : sim.grossBreakEvenStatus;
+          addCheck(
+            "Break-Even Lift",
+            `${val >= 0 ? "+" : ""}${val}%`,
+            expected,
+            okGross || okNet,
+          );
+        }
+      }
+
+      // Track ranges handled by paired/explicit gross or net break-even unit patterns
+      // so unqualified generic patterns never rescue a gross-vs-net mismatch.
+      const matchedBeUnitRanges: Array<[number, number]> = [];
+      const overlapsBeUnit = (s: number, e: number): boolean =>
+        matchedBeUnitRanges.some(([rs, re]) => s < re && e > rs);
+      const recordBeRange = (m: RegExpMatchArray): void => {
+        const s = m.index ?? 0;
+        matchedBeUnitRanges.push([s, s + m[0].length]);
+      };
+
+      // 2d-i. Paired phrasing: "毛利/净贡献保本销量分别为 1,437 件 / 1,620 件"
+      for (const m of text.matchAll(
+        /毛利(?:口径)?\s*(?:\/|／|与|和|及|、)\s*(?:净贡献|净利|净利润)(?:口径)?\s*保本(?:目标)?(?:30\s*[日天])?(?:销量|件数)\s*(?:分别)?(?:需达到?|需|至少|为|是|达|达到|约|约为|:|：|=)?\s*(\d+(?:,\d{3})*)(?:\s*(?:件|台|套|个|只|单|u\b|units?\b))?\s*(?:\/|／|与|和|及|、|,|，)\s*(\d+(?:,\d{3})*)(?:\s*(?:件|台|套|个|只|单|u\b|units?\b))?(?![.\d%]|\s*%)/gi,
+      )) {
+        recordBeRange(m);
+        checkBreakEvenUnits("gross", Number(m[1].replace(/,/g, "")));
+        checkBreakEvenUnits("net", Number(m[2].replace(/,/g, "")));
+      }
+
+      // 2d-ii. Explicit Gross Break-Even Units
+      const grossBeUnitPatterns: RegExp[] = [
+        /毛利(?:口径)?(?:的)?保本(?:目标)?(?:30\s*[日天])?(?:销量|件数)(?!增幅|幅度|倍数)\s*(?:需达到?|需|至少|为|是|达|达到|约|约为|:|：|=)?\s*(\d+(?:,\d{3})*)(?:\s*(?:件|台|套|个|只|单|u\b|units?\b))?(?![.\d%]|\s*%)/gi,
+        /保本(?:目标)?(?:30\s*[日天])?(?:销量|件数)\s*[（(]\s*(?:毛利(?:口径)?|gross)\s*[）)]\s*(?:需达到?|需|至少|为|是|达|达到|约|约为|:|：|=)?\s*(\d+(?:,\d{3})*)(?:\s*(?:件|台|套|个|只|单|u\b|units?\b))?(?![.\d%]|\s*%)/gi,
+        /毛利(?:口径)?保本(?!增幅|幅度|倍数|率|销量|件数)\s*(?:需达到?|需|至少|为|是|达|达到|约|约为|:|：|=)?\s*(\d+(?:,\d{3})*)\s*(?:件|台|套|个|只|单|u\b|units?\b)(?![.\d%])/gi,
+        /毛利(?:口径)?保本(?:销量)?增幅\s*(?:为|是|需|达|约|:|：|=)?\s*[+-]?\d+(?:\.\d+)?\s*%\s*[（(]\s*(?:约|需|目标|保本销量|销量)?\s*(\d+(?:,\d{3})*)\s*(?:件|台|套|个|只|单|u\b|units?\b)?\s*[）)]/gi,
+        /\bgross\s+break[- ]?even\s+(?:30d\s+|monthly\s+)?(?:sales|volume|units?)\s*(?:is|of|at|requires?|needs?|=|:)?\s*(\d+(?:,\d{3})*)(?:\s*(?:units?\b|pcs?\b|u\b))?(?![.\d%]|\s*%)/gi,
+      ];
+      for (const re of grossBeUnitPatterns) {
+        for (const m of text.matchAll(re)) {
+          const s = m.index ?? 0;
+          if (overlapsBeUnit(s, s + m[0].length)) continue;
+          recordBeRange(m);
+          checkBreakEvenUnits("gross", Number(m[1].replace(/,/g, "")));
+        }
+      }
+
+      // 2d-iii. Explicit Net Contribution Break-Even Units
+      const netBeUnitPatterns: RegExp[] = [
+        /(?:净贡献|净利|净利润)(?:口径)?(?:的)?保本(?:目标)?(?:30\s*[日天])?(?:销量|件数)(?!增幅|幅度|倍数)\s*(?:需达到?|需|至少|为|是|达|达到|约|约为|:|：|=)?\s*(\d+(?:,\d{3})*)(?:\s*(?:件|台|套|个|只|单|u\b|units?\b))?(?![.\d%]|\s*%)/gi,
+        /保本(?:目标)?(?:30\s*[日天])?(?:销量|件数)\s*[（(]\s*(?:净贡献(?:口径)?|净利(?:润)?(?:口径)?|net(?:\s+contribution)?)\s*[）)]\s*(?:需达到?|需|至少|为|是|达|达到|约|约为|:|：|=)?\s*(\d+(?:,\d{3})*)(?:\s*(?:件|台|套|个|只|单|u\b|units?\b))?(?![.\d%]|\s*%)/gi,
+        /(?:净贡献|净利|净利润)(?:口径)?保本(?!增幅|幅度|倍数|率|销量|件数)\s*(?:需达到?|需|至少|为|是|达|达到|约|约为|:|：|=)?\s*(\d+(?:,\d{3})*)\s*(?:件|台|套|个|只|单|u\b|units?\b)(?![.\d%])/gi,
+        /(?:净贡献|净利|净利润)(?:口径)?保本(?:销量)?增幅\s*(?:为|是|需|达|约|:|：|=)?\s*[+-]?\d+(?:\.\d+)?\s*%\s*[（(]\s*(?:约|需|目标|保本销量|销量)?\s*(\d+(?:,\d{3})*)\s*(?:件|台|套|个|只|单|u\b|units?\b)?\s*[）)]/gi,
+        /\bnet(?:\s+contribution)?\s+break[- ]?even\s+(?:30d\s+|monthly\s+)?(?:sales|volume|units?)\s*(?:is|of|at|requires?|needs?|=|:)?\s*(\d+(?:,\d{3})*)(?:\s*(?:units?\b|pcs?\b|u\b))?(?![.\d%]|\s*%)/gi,
+      ];
+      for (const re of netBeUnitPatterns) {
+        for (const m of text.matchAll(re)) {
+          const s = m.index ?? 0;
+          if (overlapsBeUnit(s, s + m[0].length)) continue;
+          recordBeRange(m);
+          checkBreakEvenUnits("net", Number(m[1].replace(/,/g, "")));
+        }
+      }
+
+      // 2d-iv. Unqualified generic Break-Even Units (e.g. "保本销量 1,437 件" or "break-even units: 1437")
+      const genericBeUnitPatterns: RegExp[] = [
+        /保本(?:目标)?(?:30\s*[日天])?(?:销量|件数)(?!增幅|幅度|倍数)\s*(?:需达到?|需|至少|为|是|达|达到|约|约为|:|：|=)?\s*(\d+(?:,\d{3})*)(?:\s*(?:件|台|套|个|只|单|u\b|units?\b))?(?![.\d%]|\s*%)/gi,
+        /\bbreak[- ]?even\s+(?:30d\s+|monthly\s+)?(?:sales|volume|units?)\s*(?:is|of|at|requires?|needs?|=|:)?\s*(\d+(?:,\d{3})*)(?:\s*(?:units?\b|pcs?\b|u\b))?(?![.\d%]|\s*%)/gi,
+      ];
+      for (const re of genericBeUnitPatterns) {
+        for (const m of text.matchAll(re)) {
+          const s = m.index ?? 0;
+          if (overlapsBeUnit(s, s + m[0].length)) continue;
+          const before = text.slice(Math.max(0, s - 16), s);
+          if (
+            /(?:毛利|净贡献|净利|净利润|gross|net(?:\s+contribution)?)\s*(?:口径)?(?:的)?$/i.test(
+              before,
+            )
+          ) {
+            continue;
+          }
+          recordBeRange(m);
+          checkBreakEvenUnits("either", Number(m[1].replace(/,/g, "")));
+        }
       }
     }
 
@@ -1470,11 +1710,22 @@ export function auditReportTraceability(
       metricChecks.push({
         label: `Top SKU (${topSku.productId}) Promo Break-Even Lift`,
         expected: expectedLift,
-        foundInReport: hasSkuBoundMainBodyMetric(
-          topSku.productId,
-          expectedLift,
-          "Break-Even Lift",
-        ),
+        foundInReport:
+          hasSkuBoundMainBodyMetric(
+            topSku.productId,
+            expectedLift,
+            "Break-Even Lift",
+          ) &&
+          !evidenceBindings.some(
+            (b) =>
+              b.skuId === topSku.productId &&
+              b.claimedMetrics.some(
+                (cm) =>
+                  (cm.metric === "Gross Break-Even Lift" ||
+                    cm.metric === "Net Break-Even Lift") &&
+                  !cm.verified,
+              ),
+          ),
       });
     } else if (
       topSim &&

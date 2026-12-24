@@ -371,4 +371,161 @@ describe("traceability ledger & report citation auditor", () => {
       true,
     );
   });
+  it("audits SKU gross and net contribution break-even units across default and custom promotion settings", async () => {
+    const { dataset, analysis } = await loadFixture();
+    const sku105 = analysis.products.find((p) => p.productId === "SKU-105")!;
+    const runnerUp = analysis.products[1];
+    const topSim = analysis.promoSimulations.find(
+      (s) => s.productId === "SKU-105",
+    )!;
+    const risk = analysis.products.find(
+      (p) => p.productId === analysis.portfolio.highestRiskSkuId,
+    )!;
+
+    // Ground truth under default 85折 promotion setting
+    expect(topSim.grossBreakEvenUnits30d).toBe(1437);
+    expect(topSim.netBreakEvenUnits30d).not.toBeNull();
+    const expectedGross = topSim.grossBreakEvenUnits30d!;
+    const expectedNet = topSim.netBreakEvenUnits30d!;
+    expect(expectedGross).not.toBe(expectedNet);
+
+    const commonLines = [
+      `组合加权毛利率 ${(analysis.portfolio.weightedGrossMarginRate * 100).toFixed(2)}%。`,
+      `次推 ${runnerUp.productId}（毛利率 ${(runnerUp.grossMarginRate * 100).toFixed(2)}%），自有好评 R-013。`,
+      `风险品 ${risk.productId}（退货率 ${(risk.returnRate * 100).toFixed(1)}%），用户反馈 R-019、R-020。`,
+    ];
+
+    // 1. Exact maintainer reproducer: change ONLY SKU-105 gross break-even units from 1,437 to 99,999
+    const falsifiedGrossReport = [
+      ...commonLines,
+      `主推 SKU-105（原始第 6 行，库存 1580 件，30 日销量 1120 件，毛利率 ${(sku105.grossMarginRate * 100).toFixed(2)}%，保本增幅 +${((topSim.grossBreakEvenLiftPct ?? 0) * 100).toFixed(2)}%，毛利保本销量 99,999 件，净贡献保本销量 ${expectedNet.toLocaleString("en-US")} 件），用户评价见 R-025。`,
+    ].join("\n");
+    const badGrossAudit = auditReportTraceability(
+      falsifiedGrossReport,
+      dataset,
+      analysis,
+    );
+    expect(badGrossAudit.passed).toBe(false);
+    expect(badGrossAudit.scorePct).toBeLessThan(100);
+    expect(badGrossAudit.summary).toContain("待复核");
+    const badGrossCite = badGrossAudit.citations.find(
+      (c) => c.token === "SKU-105",
+    );
+    expect(badGrossCite?.verified).toBe(false);
+    expect(badGrossCite?.detail).toContain(
+      `Gross Break-Even Units claimed 99999, ledger is ${expectedGross}`,
+    );
+
+    // 2. Falsify ONLY net contribution break-even units (and swap gross vs net) -> must fail
+    const swappedGrossNetReport = [
+      ...commonLines,
+      `主推 SKU-105（毛利率 ${(sku105.grossMarginRate * 100).toFixed(2)}%，保本增幅 +${((topSim.grossBreakEvenLiftPct ?? 0) * 100).toFixed(2)}%，毛利保本销量 ${expectedNet} 件，净贡献保本销量 ${expectedGross} 件），用户评价见 R-025。`,
+    ].join("\n");
+    const swappedAudit = auditReportTraceability(
+      swappedGrossNetReport,
+      dataset,
+      analysis,
+    );
+    expect(swappedAudit.passed).toBe(false);
+    expect(swappedAudit.scorePct).toBeLessThan(100);
+    const swappedCite = swappedAudit.citations.find(
+      (c) => c.token === "SKU-105",
+    );
+    expect(swappedCite?.verified).toBe(false);
+    expect(swappedCite?.detail).toContain("Gross Break-Even Units");
+    expect(swappedCite?.detail).toContain("Net Break-Even Units");
+
+    // 3. Accurate gross + net break-even units in both prose and Markdown tables pass at 100%
+    const accurateReport = [
+      ...commonLines,
+      `主推 SKU-105（原始第 6 行，库存 1580 件，30 日销量 1120 件，毛利率 ${(sku105.grossMarginRate * 100).toFixed(2)}%，毛利保本增幅 +${((topSim.grossBreakEvenLiftPct ?? 0) * 100).toFixed(2)}%，毛利保本销量 ${expectedGross.toLocaleString("en-US")} 件，净贡献保本销量 ${expectedNet.toLocaleString("en-US")} 件），用户评价见 R-025。`,
+      "| SKU | 毛利保本增幅 (销量) | 净贡献保本销量 | 依据 |",
+      "|---|---:|---:|---|",
+      `| SKU-105 | +${((topSim.grossBreakEvenLiftPct ?? 0) * 100).toFixed(2)}% (${expectedGross.toLocaleString("en-US")} 件) | ${expectedNet.toLocaleString("en-US")} 件 | R-025 |`,
+    ].join("\n");
+    const okAudit = auditReportTraceability(accurateReport, dataset, analysis);
+    expect(okAudit.passed).toBe(true);
+    expect(okAudit.scorePct).toBe(100);
+    expect(okAudit.citations.find((c) => c.token === "SKU-105")?.verified).toBe(
+      true,
+    );
+
+    // 4. Custom promotion config (SKU-105 override: 10% off + ¥5 extra promo cost) shifts break-even targets:
+    //    quoting stale default 1,437 fails; quoting exact custom-promo gross & net units passes at 100%.
+    const customAnalysis = analyzeDataset(dataset, {
+      mode: "discount_rate",
+      discountRate: 0.15,
+      targetPrice: null,
+      extraPromoCostPerUnit: 0,
+      skuOverrides: {
+        "SKU-105": {
+          mode: "discount_rate",
+          discountRate: 0.1,
+          extraPromoCostPerUnit: 5,
+        },
+      },
+    });
+    const customSim = customAnalysis.promoSimulations.find(
+      (s) => s.productId === "SKU-105",
+    )!;
+    expect(customSim.grossBreakEvenUnits30d).not.toBe(expectedGross);
+    expect(customSim.netBreakEvenUnits30d).not.toBeNull();
+    const customGross = customSim.grossBreakEvenUnits30d!;
+    const customNet = customSim.netBreakEvenUnits30d!;
+
+    const staleUnitsUnderCustomPromo = [
+      ...commonLines,
+      `主推 SKU-105（毛利率 ${(sku105.grossMarginRate * 100).toFixed(2)}%，保本增幅 +${((customSim.grossBreakEvenLiftPct ?? 0) * 100).toFixed(2)}%，毛利保本销量 ${expectedGross} 件，净贡献保本销量 ${customNet} 件），用户评价见 R-025。`,
+    ].join("\n");
+    const staleAudit = auditReportTraceability(
+      staleUnitsUnderCustomPromo,
+      dataset,
+      customAnalysis,
+    );
+    expect(staleAudit.passed).toBe(false);
+    expect(
+      staleAudit.citations.find((c) => c.token === "SKU-105")?.detail,
+    ).toContain(
+      `Gross Break-Even Units claimed ${expectedGross}, ledger is ${customGross}`,
+    );
+
+    const exactCustomReport = [
+      ...commonLines,
+      `主推 SKU-105（毛利率 ${(sku105.grossMarginRate * 100).toFixed(2)}%，保本增幅 +${((customSim.grossBreakEvenLiftPct ?? 0) * 100).toFixed(2)}%，毛利/净贡献保本销量分别为 ${customGross} 件 / ${customNet} 件），用户评价见 R-025。`,
+    ].join("\n");
+    const okCustomAudit = auditReportTraceability(
+      exactCustomReport,
+      dataset,
+      customAnalysis,
+    );
+    expect(okCustomAudit.passed).toBe(true);
+    expect(okCustomAudit.scorePct).toBe(100);
+
+    // 5. Deep discount making net contribution unprofitable (netBreakEvenUnits30d === null):
+    //    fabricating a numeric net break-even unit target must fail closed as 待复核.
+    const deepPromoAnalysis = analyzeDataset(dataset, {
+      mode: "discount_rate",
+      discountRate: 0.75,
+      targetPrice: null,
+      extraPromoCostPerUnit: 0,
+      skuOverrides: {},
+    });
+    const deepSim = deepPromoAnalysis.promoSimulations.find(
+      (s) => s.productId === "SKU-105",
+    )!;
+    expect(deepSim.netBreakEvenUnits30d).toBeNull();
+    const fakeNetOnUnprofitable = [
+      ...commonLines,
+      `主推 SKU-105（毛利率 ${(sku105.grossMarginRate * 100).toFixed(2)}%，净贡献保本销量 2,000 件），用户评价见 R-025。`,
+    ].join("\n");
+    const deepAudit = auditReportTraceability(
+      fakeNetOnUnprofitable,
+      dataset,
+      deepPromoAnalysis,
+    );
+    expect(deepAudit.passed).toBe(false);
+    expect(
+      deepAudit.citations.find((c) => c.token === "SKU-105")?.detail,
+    ).toContain("Net Break-Even Units claimed 2000");
+  });
 });
