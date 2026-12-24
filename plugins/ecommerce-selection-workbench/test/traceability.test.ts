@@ -528,4 +528,121 @@ describe("traceability ledger & report citation auditor", () => {
       deepAudit.citations.find((c) => c.token === "SKU-105")?.detail,
     ).toContain("Net Break-Even Units claimed 2000");
   });
+
+  it("verifies per-SKU promo price and post-promo unit gross profit in prose under default and custom discounts", async () => {
+    const { dataset, analysis } = await loadFixture();
+    const sku105 = analysis.products.find((p) => p.productId === "SKU-105")!;
+    const runnerUp = analysis.products[1];
+    const sim105 = analysis.promoSimulations.find(
+      (s) => s.productId === "SKU-105",
+    )!;
+    const risk = analysis.products.find(
+      (p) => p.productId === analysis.portfolio.highestRiskSkuId,
+    )!;
+
+    // Sanity check default 85折 SKU-105 ledger values
+    expect(sim105.postSalePrice).toBeCloseTo(101.15, 2);
+    expect(sim105.postUnitGrossProfit).toBeCloseTo(63.15, 2);
+    expect(sim105.grossBreakEvenUnits30d).toBe(1437);
+
+    const commonLines = [
+      `组合加权毛利率为 ${(analysis.portfolio.weightedGrossMarginRate * 100).toFixed(2)}%。`,
+      `30 日总 GMV 为 ${analysis.portfolio.totalGmv30d.toFixed(2)}，总毛利 ${analysis.portfolio.totalGrossProfit30d.toFixed(2)}。`,
+      `高风险预警款为 ${risk.productId}（退货率 ${(risk.returnRate * 100).toFixed(1)}%），次选款 ${runnerUp.productId}（毛利率 ${(runnerUp.grossMarginRate * 100).toFixed(2)}%）。`,
+    ];
+
+    // 1. Exact maintainer reproducer: falsify Promo Price 101.15 -> 9.99 while keeping all other metrics accurate
+    const badPromoPriceMd = [
+      ...commonLines,
+      `主推 SKU-105（原始第 6 行，评价 R-025）毛利率 ${(sku105.grossMarginRate * 100).toFixed(2)}%，毛利保本增幅 +28.27%，保本销量 1,437 件，促销价 9.99 元，折后单位毛利 63.15 元。`,
+    ].join("\n");
+    const badPriceAudit = auditReportTraceability(
+      badPromoPriceMd,
+      dataset,
+      analysis,
+    );
+    expect(badPriceAudit.passed).toBe(false);
+    expect(badPriceAudit.scorePct).toBeLessThan(100);
+    const priceCite = badPriceAudit.citations.find(
+      (c) => c.token === "SKU-105",
+    );
+    expect(priceCite?.verified).toBe(false);
+    expect(priceCite?.detail).toContain(
+      "Promo Price claimed 9.99, ledger is 101.15",
+    );
+
+    // 2. Exact maintainer reproducer: falsify Post-Promo Unit GP 63.15 -> -99 while keeping all other metrics accurate
+    const badPostGpMd = [
+      ...commonLines,
+      `主推 SKU-105（原始第 6 行，评价 R-025）毛利率 ${(sku105.grossMarginRate * 100).toFixed(2)}%，毛利保本增幅 +28.27%，保本销量 1,437 件，促销价 101.15 元，折后单位毛利 -99 元。`,
+    ].join("\n");
+    const badGpAudit = auditReportTraceability(badPostGpMd, dataset, analysis);
+    expect(badGpAudit.passed).toBe(false);
+    expect(badGpAudit.scorePct).toBeLessThan(100);
+    const gpCite = badGpAudit.citations.find((c) => c.token === "SKU-105");
+    expect(gpCite?.verified).toBe(false);
+    expect(gpCite?.detail).toContain(
+      "Post-Promo Unit GP claimed -99.00, ledger is 63.15",
+    );
+
+    // 3. Accurate promo price (101.15) & post-promo unit GP (63.15) pass at 100%
+    const goodMd = [
+      ...commonLines,
+      `主推 SKU-105（原始第 6 行，评价 R-025）毛利率 ${(sku105.grossMarginRate * 100).toFixed(2)}%，毛利保本增幅 +28.27%，保本销量 1,437 件，促销价 101.15 元，折后单位毛利 63.15 元。`,
+    ].join("\n");
+    const goodAudit = auditReportTraceability(goodMd, dataset, analysis);
+    expect(goodAudit.passed).toBe(true);
+    expect(goodAudit.scorePct).toBe(100);
+    expect(
+      goodAudit.citations.find((c) => c.token === "SKU-105")?.verified,
+    ).toBe(true);
+
+    // 4. Custom discount override (SKU-105 9折 + ¥5 extra cost): stale 101.15/63.15 fails; exact custom values pass at 100%
+    const customAnalysis = analyzeDataset(dataset, {
+      mode: "discount_rate",
+      discountRate: 0.15,
+      targetPrice: null,
+      extraPromoCostPerUnit: 0,
+      skuOverrides: {
+        "SKU-105": {
+          mode: "discount_rate",
+          discountRate: 0.1,
+          extraPromoCostPerUnit: 5,
+        },
+      },
+    });
+    const customSim = customAnalysis.promoSimulations.find(
+      (s) => s.productId === "SKU-105",
+    )!;
+    expect(customSim.postSalePrice).not.toBeCloseTo(101.15, 1);
+
+    const staleUnderCustom = [
+      ...commonLines,
+      `主推 SKU-105（原始第 6 行，评价 R-025）毛利率 ${(sku105.grossMarginRate * 100).toFixed(2)}%，保本增幅 +${((customSim.grossBreakEvenLiftPct ?? 0) * 100).toFixed(2)}%，促销价 101.15 元，折后单位毛利 63.15 元。`,
+    ].join("\n");
+    const staleAudit = auditReportTraceability(
+      staleUnderCustom,
+      dataset,
+      customAnalysis,
+    );
+    expect(staleAudit.passed).toBe(false);
+    expect(
+      staleAudit.citations.find((c) => c.token === "SKU-105")?.detail,
+    ).toContain("Promo Price");
+    expect(
+      staleAudit.citations.find((c) => c.token === "SKU-105")?.detail,
+    ).toContain("Post-Promo Unit GP");
+
+    const exactCustom = [
+      ...commonLines,
+      `主推 SKU-105（原始第 6 行，评价 R-025）毛利率 ${(sku105.grossMarginRate * 100).toFixed(2)}%，保本增幅 +${((customSim.grossBreakEvenLiftPct ?? 0) * 100).toFixed(2)}%，促销价 ${customSim.postSalePrice.toFixed(2)} 元，折后单位毛利 ${customSim.postUnitGrossProfit.toFixed(2)} 元。`,
+    ].join("\n");
+    const exactCustomAudit = auditReportTraceability(
+      exactCustom,
+      dataset,
+      customAnalysis,
+    );
+    expect(exactCustomAudit.passed).toBe(true);
+    expect(exactCustomAudit.scorePct).toBe(100);
+  });
 });

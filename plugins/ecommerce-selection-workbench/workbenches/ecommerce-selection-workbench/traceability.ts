@@ -869,7 +869,10 @@ function extractSkuMetricClaims(
       } else if (
         !pctMatch &&
         numMatch &&
-        /(?:折后毛利|post\s*unit\s*gp)/i.test(h)
+        /(?:折后(?:单位|单件|每件)?毛利|促销后?(?:单位|单件|每件)?毛利|post[- ]?(?:promo\s*)?unit\s*(?:gross\s*profit|gp)|discounted\s*unit\s*gross\s*profit)/i.test(
+          h,
+        ) &&
+        !/(?:率|margin)/i.test(h)
       ) {
         if (sim) {
           const val = Number(numMatch[1].replace(/,/g, ""));
@@ -896,7 +899,9 @@ function extractSkuMetricClaims(
       } else if (
         !pctMatch &&
         numMatch &&
-        /(?:促销价|折后价|promo\s*price|post\s*price)/i.test(h)
+        /(?:促销(?:价|售价|单价)|折后(?:价|售价|单价)|活动(?:价|售价)|promo(?:tion)?\s*price|discounted\s*price|post[- ]?(?:promo\s*)?(?:sale\s*)?price)/i.test(
+          h,
+        )
       ) {
         if (sim) {
           const val = Number(numMatch[1].replace(/,/g, ""));
@@ -1202,6 +1207,61 @@ function extractSkuMetricClaims(
           recordBeRange(m);
           checkBreakEvenUnits("either", Number(m[1].replace(/,/g, "")));
         }
+      }
+
+      const parseSignedCurrency = (
+        signBefore: string | undefined,
+        numRaw: string,
+      ): number => {
+        const cleaned = numRaw.replace(/,/g, "").replace(/−/g, "-");
+        const val = Number(cleaned);
+        if (!Number.isFinite(val)) return Number.NaN;
+        if (signBefore === "-" || signBefore === "−") {
+          return -Math.abs(val);
+        }
+        return val;
+      };
+
+      // 2d-v. Promo Price in prose (e.g. "促销价 101.15 元", "折后价 ¥101.15", "promo price 101.15")
+      const promoPriceRe =
+        /(?:促销(?:价|售价|单价)|折后(?:价|售价|单价)|活动(?:价|售价)|大促(?:价|售价)|\bpromo(?:tion)?\s*(?:sale\s*)?price\b|\bdiscounted\s*(?:sale\s*)?price\b|\bpost[- ]?promo\s*(?:sale\s*)?price\b)\s*(?:为|是|降至|降为|调整为|约|约为|:|：|=|\bis\b|\bat\b|\bof\b)?\s*([+−-])?\s*(?:¥|￥|\$|RMB|CNY)?\s*([+−-]?\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(?:元|块|RMB|CNY))?(?!\s*(?:%|折|件|台|套|个|只|天|日))/gi;
+      for (const m of text.matchAll(promoPriceRe)) {
+        const val = parseSignedCurrency(m[1], m[2]);
+        if (!Number.isFinite(val)) continue;
+        addCheck(
+          "Promo Price",
+          val.toFixed(2),
+          sim.postSalePrice.toFixed(2),
+          numClose(val, sim.postSalePrice),
+        );
+      }
+
+      // 2d-vi. Post-Promo Unit Gross Profit in prose (e.g. "折后单位毛利 63.15 元", "折后单位毛利 -99 元", "post-promo unit gross profit ¥63.15")
+      const postUnitGpRe =
+        /(?:折后(?:单位|单件|每件)?毛利(?:额)?|促销后?(?:单位|单件|每件)?毛利(?:额)?|活动后?(?:单位|单件|每件)?毛利(?:额)?|\bpost[- ]?promo\s+unit\s+(?:gross\s+profit|gp)\b|\bdiscounted\s+unit\s+(?:gross\s+profit|gp)\b|\bpost\s+unit\s+gp\b)(?!率)\s*(?:为|是|降至|降为|达|达到|约|约为|:|：|=|\bis\b|\bat\b|\bof\b)?\s*([+−-])?\s*(?:¥|￥|\$|RMB|CNY)?\s*([+−-]?\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(?:元|块|RMB|CNY))?(?!\s*(?:%|折|件|台|套|个|只|天|日))/gi;
+      for (const m of text.matchAll(postUnitGpRe)) {
+        const val = parseSignedCurrency(m[1], m[2]);
+        if (!Number.isFinite(val)) continue;
+        addCheck(
+          "Post-Promo Unit GP",
+          val.toFixed(2),
+          sim.postUnitGrossProfit.toFixed(2),
+          numClose(val, sim.postUnitGrossProfit),
+        );
+      }
+
+      // 2d-vii. Post-Promo Unit Net Contribution in prose (when explicitly stated)
+      const postUnitNetRe =
+        /(?:折后(?:单位|单件|每件)?净贡献(?:额)?|促销后?(?:单位|单件|每件)?净贡献(?:额)?|\bpost[- ]?promo\s+unit\s+net\s+contribution\b|\bdiscounted\s+unit\s+net\s+contribution\b)(?!率)\s*(?:为|是|降至|降为|达|达到|约|约为|:|：|=|\bis\b|\bat\b|\bof\b)?\s*([+−-])?\s*(?:¥|￥|\$|RMB|CNY)?\s*([+−-]?\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(?:元|块|RMB|CNY))?(?!\s*(?:%|折|件|台|套|个|只|天|日))/gi;
+      for (const m of text.matchAll(postUnitNetRe)) {
+        const val = parseSignedCurrency(m[1], m[2]);
+        if (!Number.isFinite(val)) continue;
+        addCheck(
+          "Post-Promo Unit Net",
+          val.toFixed(2),
+          sim.postNetUnitContribution.toFixed(2),
+          numClose(val, sim.postNetUnitContribution),
+        );
       }
     }
 

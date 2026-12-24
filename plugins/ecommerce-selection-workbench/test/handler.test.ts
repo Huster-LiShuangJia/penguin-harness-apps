@@ -221,4 +221,47 @@ describe("ecommerce-selection-workbench HTTP handler", () => {
     expect(reloadedBody.promoConfig.skuOverrides["SKU-105"]).toBeDefined();
     expect(reloadedBody.reports[0].id).toBe(repBody.report.id);
   });
+
+  it("rejects falsified SKU-105 promo price (9.99) or post-promo unit gross profit (-99) through /agent/report", async () => {
+    for (const [badClause, expectedMetric] of [
+      ["促销价 9.99 元，折后单位毛利 63.15 元", "Promo Price"],
+      ["促销价 101.15 元，折后单位毛利 -99 元", "Post-Promo Unit GP"],
+    ] as const) {
+      const dir = await mkdtemp(path.join(os.tmpdir(), "ecom-wb-promo-"));
+      tempDirs.push(dir);
+      const host = createMockHost(dir, {
+        responder: () =>
+          [
+            "## 1. 选品与促销测算",
+            "组合加权毛利率为 58.89%。",
+            `SKU-105（原始第 6 行，评价 R-025）毛利率 68.07%，毛利保本增幅 +28.27%，保本销量 1,437 件，${badClause}。`,
+          ].join("\n"),
+      });
+      const handler = createWorkbenchHandler(host);
+      const repRes = await handler.handle(
+        mkReq("POST", "/agent/report", { language: "zh" }),
+      );
+      expect(repRes.status).toBe(200);
+      const repBody = repRes.body as {
+        report: {
+          traceability: {
+            passed: boolean;
+            scorePct: number;
+            citations: Array<{
+              token: string;
+              verified: boolean;
+              detail: string;
+            }>;
+          };
+        };
+      };
+      expect(repBody.report.traceability.passed).toBe(false);
+      expect(repBody.report.traceability.scorePct).toBeLessThan(100);
+      const cite = repBody.report.traceability.citations.find(
+        (c) => c.token === "SKU-105",
+      );
+      expect(cite?.verified).toBe(false);
+      expect(cite?.detail).toContain(expectedMetric);
+    }
+  });
 });
