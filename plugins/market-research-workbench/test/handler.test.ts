@@ -279,4 +279,49 @@ describe("Market Research Workbench HTTP handler", () => {
     expect(cutoffBody.backtest.lookaheadAudit.passed).toBe(true);
     expect(cutoffBody.backtest.lookaheadAudit.violations).toEqual([]);
   });
+
+  it("flags falsified H-005 return or date range through /agent/report instead of scoring 100", async () => {
+    for (const badH5Line of [
+      "- 最差持有段 H-005（2013-05-22 至 2013-06-28，收益率 +99.00%）。",
+      "- 最差持有段 H-005（2014-07-03 至 2015-07-10，收益率 -14.67%）。",
+    ]) {
+      const dir = await mkdtemp(path.join(tmpdir(), "mr-wb-seg-"));
+      tempDirs.push(dir);
+      const host = createMockHost(dir, () =>
+        [
+          "## 回测复盘",
+          "- 策略累计收益 -8.14%，基准累计收益 +88.44%。",
+          "- 策略最大回撤 -59.82%（2015-06-12 至 2025-04-07），上涨段占比 33.3%。",
+          badH5Line,
+        ].join("\n"),
+      );
+      const handler = createWorkbenchHandler(host);
+      const pRes = await handler.handle(req("POST", "/presets/dsh-ch10", {}));
+      expect(pRes.status).toBe(200);
+
+      const repRes = await handler.handle(
+        req("POST", "/agent/report", { language: "zh" }),
+      );
+      expect(repRes.status).toBe(200);
+      const repBody = repRes.body as {
+        report: {
+          traceability: {
+            passed: boolean;
+            scorePct: number;
+            citations: Array<{
+              token: string;
+              verified: boolean;
+              detail: string;
+            }>;
+          };
+        };
+      };
+      expect(repBody.report.traceability.passed).toBe(false);
+      expect(repBody.report.traceability.scorePct).toBeLessThan(100);
+      expect(
+        repBody.report.traceability.citations.find((c) => c.token === "H-005")
+          ?.verified,
+      ).toBe(false);
+    }
+  });
 });

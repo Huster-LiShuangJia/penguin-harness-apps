@@ -1518,6 +1518,267 @@ export function auditReportTraceability(
     );
   }
 
+  // Per-holding-segment (H-NNN) date & return verification across Markdown tables and prose
+  const segMismatches = new Map<string, string[]>();
+  const addSegMismatch = (id: string, msg: string): void => {
+    const list = segMismatches.get(id) ?? [];
+    if (!list.includes(msg)) list.push(msg);
+    segMismatches.set(id, list);
+  };
+
+  const GLOBAL_KPI_CUTOFF_RE =
+    /(?:(?:本|该|双均线|均线|组合)?策略(?:的)?(?:累计|总|区间|年化)|基准(?:的)?(?:累计|总|区间|年化|最大回撤)|(?:策略|整体|组合)?最大回撤|上涨段占比|正收益(?:持有)?段占比|盈利(?:持有)?段占比|\bstrategy\s+(?:cumulative|annualized|max)|\bbenchmark\b|\bpositive\s+(?:holding[-\s]?)?segment\s+ratio\b|\bwin\s*rate\b)/i;
+  const NON_SEG_RETURN_PCT_RE =
+    /(?:占比|胜率|仓位|回撤|波动|手续费|滑点|费率|比例|drawdown|ratio|win\s*rate|volatility|exposure|commission|slippage)\s*(?:为|是|达|约|:|：|=)?\s*$/i;
+  const SEG_DATE_RANGE_RE =
+    /\b((?:19|20)\d{2}-\d{2}-\d{2})\b\s*(?:至|到|~|～|—|–|->|→|\bto\b|-)\s*\b((?:19|20)\d{2}-\d{2}-\d{2})\b/gi;
+  const SEG_SINGLE_DATE_RE = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/g;
+  const SEG_PCT_GLOBAL_RE = /([+-−]?\s*\d+(?:\.\d+)?)\s*%/g;
+
+  const verifySegmentSpan = (
+    segId: string,
+    spanText: string,
+    checkDates: boolean,
+    checkReturn: boolean,
+  ): void => {
+    const seg = segMap.get(segId);
+    if (!seg) return;
+
+    if (checkDates) {
+      const coveredDatePositions: Array<[number, number]> = [];
+      for (const rm of spanText.matchAll(SEG_DATE_RANGE_RE)) {
+        const d1 = rm[1];
+        const d2 = rm[2];
+        const sIdx = rm.index ?? 0;
+        coveredDatePositions.push([sIdx, sIdx + rm[0].length]);
+        if (d1 !== seg.entryDate || d2 !== seg.exitDate) {
+          addSegMismatch(
+            segId,
+            `dates claimed ${d1} -> ${d2}, ledger is ${seg.entryDate} -> ${seg.exitDate}`,
+          );
+        }
+      }
+      for (const dm2 of spanText.matchAll(SEG_SINGLE_DATE_RE)) {
+        const d = dm2[1];
+        const sIdx = dm2.index ?? 0;
+        if (coveredDatePositions.some(([cs, ce]) => sIdx >= cs && sIdx < ce)) {
+          continue;
+        }
+        const rawBefore = spanText.slice(Math.max(0, sIdx - 14), sIdx);
+        // Do not bleed entry/exit cues across a range/clause boundary such as "入场至 T-010（2013-06-28）离场"
+        const beforeBoundary = Math.max(
+          rawBefore.lastIndexOf("至"),
+          rawBefore.lastIndexOf("到"),
+          rawBefore.lastIndexOf("→"),
+          rawBefore.lastIndexOf(">"),
+          rawBefore.lastIndexOf("，"),
+          rawBefore.lastIndexOf(","),
+        );
+        const before =
+          beforeBoundary >= 0 ? rawBefore.slice(beforeBoundary + 1) : rawBefore;
+        const after = spanText.slice(
+          sIdx + d.length,
+          Math.min(spanText.length, sIdx + d.length + 12),
+        );
+        const looksEntry =
+          /(?:买入|建仓|入场|开仓|起始|开始|entry|buy)/i.test(before) ||
+          /^[）)\s]*(?:买入|建仓|入场|开仓)/.test(after);
+        const looksExit =
+          /(?:卖出|平仓|出场|离场|结束|截止|exit|sell)/i.test(before) ||
+          /^[）)\s]*(?:卖出|平仓|出场|离场)/.test(after);
+        if (looksEntry && !looksExit) {
+          if (d !== seg.entryDate) {
+            addSegMismatch(
+              segId,
+              `entryDate claimed ${d}, ledger is ${seg.entryDate}`,
+            );
+          }
+        } else if (looksExit && !looksEntry) {
+          if (d !== seg.exitDate) {
+            addSegMismatch(
+              segId,
+              `exitDate claimed ${d}, ledger is ${seg.exitDate}`,
+            );
+          }
+        } else if (d !== seg.entryDate && d !== seg.exitDate) {
+          addSegMismatch(
+            segId,
+            `date claimed ${d}, ledger is ${seg.entryDate} -> ${seg.exitDate}`,
+          );
+        }
+      }
+    }
+
+    if (checkReturn) {
+      const expectedPct = seg.returnPct * 100;
+      const expectedStr = fmtPct(seg.returnPct);
+      const tol = 0.06;
+      for (const pm of spanText.matchAll(SEG_PCT_GLOBAL_RE)) {
+        const pIdx = pm.index ?? 0;
+        const before = spanText.slice(Math.max(0, pIdx - 18), pIdx);
+        if (NON_SEG_RETURN_PCT_RE.test(before)) continue;
+        const lossCue =
+          /(?:亏损|跌幅|下跌|回落|损失|loss|drop)\s*(?:为|是|达|约|:|：|=)?\s*$/i.test(
+            before,
+          );
+        const claim = parsePctClaim(`${pm[1]}%`, lossCue);
+        if (!claim) continue;
+        const signOk =
+          Math.abs(expectedPct) < 0.005
+            ? true
+            : expectedPct < 0
+              ? claim.valuePct < 0
+              : claim.valuePct >= 0 && !claim.hasExplicitMinus;
+        const valOk = Math.abs(claim.valuePct - expectedPct) <= tol;
+        if (!signOk || !valOk) {
+          addSegMismatch(
+            segId,
+            `return claimed ${claim.raw}, ledger is ${expectedStr}`,
+          );
+        }
+      }
+    }
+  };
+
+  let segTableHeaders: string[] | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    if (isTableRowLine(rawLine)) {
+      if (isTableSeparatorLine(rawLine)) continue;
+      if (i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+        segTableHeaders = splitMarkdownTableRow(rawLine).map((h) =>
+          stripMd(h).trim(),
+        );
+        continue;
+      }
+      const cells = splitMarkdownTableRow(rawLine).map((c) =>
+        stripMd(c).trim(),
+      );
+      const rowIds = Array.from(
+        new Set(
+          Array.from(stripMd(rawLine).matchAll(/\b(H-\d{2,})\b/g)).map(
+            (m) => m[1],
+          ),
+        ),
+      );
+      if (rowIds.length === 1 && segMap.has(rowIds[0])) {
+        const segId = rowIds[0];
+        const seg = segMap.get(segId)!;
+        const rowDates: string[] = [];
+        for (let c = 0; c < cells.length; c++) {
+          const hdr = segTableHeaders?.[c] ?? "";
+          const cell = cells[c];
+          if (/\bH-\d{2,}\b/.test(cell)) {
+            verifySegmentSpan(segId, cell, true, true);
+            continue;
+          }
+          const isSkipPctCol =
+            /(?:占比|胜率|仓位|回撤|波动|drawdown|ratio|win\s*rate|exposure|weight)/i.test(
+              hdr,
+            );
+          const isEntryHdr = /(?:买入|入场|开仓|起始|开始|entry|buy)/i.test(
+            hdr,
+          );
+          const isExitHdr = /(?:卖出|出场|平仓|结束|exit|sell)/i.test(hdr);
+          if (isEntryHdr && !isExitHdr) {
+            const dm2 = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/.exec(cell);
+            if (dm2 && dm2[1] !== seg.entryDate) {
+              addSegMismatch(
+                segId,
+                `entryDate claimed ${dm2[1]}, ledger is ${seg.entryDate}`,
+              );
+            }
+          } else if (isExitHdr && !isEntryHdr) {
+            const dm2 = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/.exec(cell);
+            if (dm2 && dm2[1] !== seg.exitDate) {
+              addSegMismatch(
+                segId,
+                `exitDate claimed ${dm2[1]}, ledger is ${seg.exitDate}`,
+              );
+            }
+          } else {
+            verifySegmentSpan(segId, cell, true, !isSkipPctCol);
+            for (const dm2 of cell.matchAll(SEG_SINGLE_DATE_RE)) {
+              rowDates.push(dm2[1]);
+            }
+          }
+        }
+        if (
+          rowDates.length === 2 &&
+          (rowDates[0] !== seg.entryDate || rowDates[1] !== seg.exitDate)
+        ) {
+          addSegMismatch(
+            segId,
+            `dates claimed ${rowDates[0]} -> ${rowDates[1]}, ledger is ${seg.entryDate} -> ${seg.exitDate}`,
+          );
+        }
+      }
+      continue;
+    }
+
+    segTableHeaders = null;
+    const cleanLine = stripMd(rawLine);
+    const sentences = cleanLine
+      .split(/(?<=[。；;!！?？])/)
+      .filter((s) => s.trim().length > 0);
+    for (const sentence of sentences) {
+      const segMatches = Array.from(sentence.matchAll(/\b(H-\d{2,})\b/g));
+      if (segMatches.length === 0) continue;
+      for (let k = 0; k < segMatches.length; k++) {
+        const m = segMatches[k];
+        const segId = m[1];
+        if (!segMap.has(segId)) continue;
+        const startIdx = m.index ?? 0;
+        const afterIdIdx = startIdx + m[0].length;
+        const nextSegIdx =
+          k + 1 < segMatches.length
+            ? (segMatches[k + 1].index ?? sentence.length)
+            : sentence.length;
+
+        // Forward span: from H-NNN up to next H-NNN or any unrelated global KPI label
+        let forwardSpan = sentence.slice(afterIdIdx, nextSegIdx);
+        const kpiCut = GLOBAL_KPI_CUTOFF_RE.exec(forwardSpan);
+        if (kpiCut && (kpiCut.index ?? 0) > 0) {
+          forwardSpan = forwardSpan.slice(0, kpiCut.index);
+        }
+        verifySegmentSpan(segId, forwardSpan, true, true);
+
+        // Immediate same-clause prefix right before H-NNN (only when no global KPI appears in that clause)
+        const beforeText = sentence.slice(0, startIdx);
+        const lastClauseSep = Math.max(
+          beforeText.lastIndexOf("，"),
+          beforeText.lastIndexOf(","),
+          beforeText.lastIndexOf("；"),
+          beforeText.lastIndexOf(";"),
+          beforeText.lastIndexOf("："),
+          beforeText.lastIndexOf(":"),
+        );
+        const prevSegEnd =
+          k > 0
+            ? (segMatches[k - 1].index ?? 0) + segMatches[k - 1][0].length
+            : 0;
+        const prefixStart = Math.max(lastClauseSep + 1, prevSegEnd);
+        const prefixSpan = sentence.slice(prefixStart, startIdx);
+        if (
+          prefixSpan.trim().length > 0 &&
+          !GLOBAL_KPI_CUTOFF_RE.test(prefixSpan)
+        ) {
+          verifySegmentSpan(segId, prefixSpan, true, true);
+        }
+      }
+    }
+  }
+
+  for (const cite of citations) {
+    if (cite.kind !== "segment" || !cite.verified) continue;
+    const errs = segMismatches.get(cite.token);
+    if (errs && errs.length > 0) {
+      const seg = segMap.get(cite.token)!;
+      cite.verified = false;
+      cite.detail = `待复核: ${cite.token} ${errs.join("; ")} (ledger: ${seg.entryDate} -> ${seg.exitDate}, ${fmtPct(seg.returnPct)})`;
+    }
+  }
+
   const verifiedCitationCount = citations.filter((c) => c.verified).length;
   const unverifiedCitationCount = citations.filter((c) => !c.verified).length;
   const matchedMetrics = metricChecks.filter((m) => m.foundInReport).length;

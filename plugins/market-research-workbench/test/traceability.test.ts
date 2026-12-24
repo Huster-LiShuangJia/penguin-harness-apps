@@ -383,4 +383,81 @@ describe("Report traceability auditor & Agent JSON extraction", () => {
       )?.foundInReport,
     ).toBe(true);
   });
+
+  it("verifies per-segment (H-NNN) dates and returnPct against the ledger in prose and tables", async () => {
+    const bt = await buildBacktest();
+    const h5 = bt.segments.find((s) => s.id === "H-005")!;
+    const h9 = bt.segments.find((s) => s.id === "H-009")!;
+    expect(h5.entryDate).toBe("2013-05-22");
+    expect(h5.exitDate).toBe("2013-06-28");
+    expect(h5.returnPct * 100).toBeCloseTo(-14.67, 1);
+    expect(h9.entryDate).toBe("2014-07-03");
+    expect(h9.exitDate).toBe("2015-07-10");
+
+    const baseLines = [
+      "## DSH 第 10 章复盘",
+      "- 策略累计收益 -8.14%，基准累计收益 +88.44%。",
+      "- 策略最大回撤 -59.82%（2015-06-12 至 2025-04-07），完整持有段上涨段占比 33.3%。",
+    ];
+
+    // 1. Exact maintainer reproducer: falsify H-005 return from -14.67% to +99.00%
+    const badReturnMd = [
+      ...baseLines,
+      "- 最差持有段 H-005（2013-05-22 至 2013-06-28，收益率 +99.00%）。",
+    ].join("\n");
+    const badRetAudit = auditReportTraceability(badReturnMd, bt);
+    expect(badRetAudit.passed).toBe(false);
+    expect(badRetAudit.scorePct).toBeLessThan(100);
+    expect(badRetAudit.summary).toContain("待复核");
+    const h5RetCite = badRetAudit.citations.find((c) => c.token === "H-005");
+    expect(h5RetCite?.verified).toBe(false);
+    expect(h5RetCite?.detail).toContain("return claimed +99.00%");
+    expect(h5RetCite?.detail).toContain("-14.67%");
+
+    // 2. Exact maintainer reproducer: falsify H-005 dates to H-009's valid dates (2014-07-03..2015-07-10)
+    const badDateMd = [
+      ...baseLines,
+      "- 最差持有段 H-005（2014-07-03 至 2015-07-10，收益率 -14.67%）。",
+    ].join("\n");
+    const badDateAudit = auditReportTraceability(badDateMd, bt);
+    expect(badDateAudit.passed).toBe(false);
+    expect(badDateAudit.scorePct).toBeLessThan(100);
+    expect(badDateAudit.summary).toContain("待复核");
+    const h5DateCite = badDateAudit.citations.find((c) => c.token === "H-005");
+    expect(h5DateCite?.verified).toBe(false);
+    expect(h5DateCite?.detail).toContain("2014-07-03 -> 2015-07-10");
+    expect(h5DateCite?.detail).toContain("2013-05-22 -> 2013-06-28");
+
+    // 3. Markdown table falsification on H-005 return & dates
+    const badTableMd = [
+      ...baseLines,
+      "| 持有段 | 区间 | 收益率 |",
+      "|---|---|---:|",
+      "| H-005 | 2014-07-03 -> 2015-07-10 | +99.00% |",
+    ].join("\n");
+    const badTableAudit = auditReportTraceability(badTableMd, bt);
+    expect(badTableAudit.passed).toBe(false);
+    expect(
+      badTableAudit.citations.find((c) => c.token === "H-005")?.verified,
+    ).toBe(false);
+
+    // 4. Accurate H-005 & H-009 in prose and Markdown table pass at 100%
+    const goodMd = [
+      ...baseLines,
+      `- 最差持有段 H-005（2013-05-22 至 2013-06-28，收益率 -14.67%），最佳持有段 H-009（2014-07-03 至 2015-07-10，收益率 +84.79%）。`,
+      "| 持有段 | 买入日 | 卖出日 | 收益率 |",
+      "|---|---|---|---:|",
+      "| H-005 | 2013-05-22 | 2013-06-28 | -14.67% |",
+      "| H-009 | 2014-07-03 | 2015-07-10 | +84.79% |",
+    ].join("\n");
+    const goodAudit = auditReportTraceability(goodMd, bt);
+    expect(goodAudit.passed).toBe(true);
+    expect(goodAudit.scorePct).toBe(100);
+    expect(goodAudit.citations.find((c) => c.token === "H-005")?.verified).toBe(
+      true,
+    );
+    expect(goodAudit.citations.find((c) => c.token === "H-009")?.verified).toBe(
+      true,
+    );
+  });
 });
