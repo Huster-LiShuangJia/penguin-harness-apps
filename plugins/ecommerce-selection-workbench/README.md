@@ -1,7 +1,8 @@
 # AI E-Commerce Product Selection & Strategy Workbench
 
 **Package:** `@penguinharness/ecommerce-selection-workbench`  
-**App Center Title:** AI E-Commerce Selection & Strategy (`AI 电商选品与策略分析`)
+**App Center Title:** AI E-Commerce Selection & Strategy (`AI 电商选品与策略分析`)  
+**Author:** [@Huster-LiShuangJia](https://github.com/Huster-LiShuangJia) ([Homepage](https://li2ga.github.io)) · **License:** Apache-2.0
 
 Import product operations and review datasets with row/column validation, compare unit economics and promotion break-even thresholds, and generate ledger-traceable AI pain-point clustering, SKU selection, and selling-point copy.
 

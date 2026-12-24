@@ -1,7 +1,8 @@
 # AI 电商选品与策略分析工作台
 
 **包名：** `@penguinharness/ecommerce-selection-workbench`  
-**应用中心名称：** AI 电商选品与策略分析（`AI E-Commerce Selection & Strategy`）
+**应用中心名称：** AI 电商选品与策略分析（`AI E-Commerce Selection & Strategy`）  
+**作者：** [@Huster-LiShuangJia](https://github.com/Huster-LiShuangJia)（[个人主页](https://li2ga.github.io)）· **协议：** Apache-2.0
 
 导入商品经营表与用户评论并按行列自动校验，横向对比毛利、库存周转与促销保本增幅，并借助 Agent 生成可溯源至具体 SKU 指标与评论编号的痛点聚类、选品推荐与卖点文案。
 
