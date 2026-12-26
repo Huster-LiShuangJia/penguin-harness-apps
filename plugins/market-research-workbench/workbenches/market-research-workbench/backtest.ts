@@ -740,7 +740,6 @@ export function runBacktest(
         totalTransactionCost += costAmt;
         shares = boughtShares;
         cash = 0;
-        enteredAtOpen = true;
         tradeCounter++;
         const tid = `T-${String(tradeCounter).padStart(3, "0")}`;
         trades.push({

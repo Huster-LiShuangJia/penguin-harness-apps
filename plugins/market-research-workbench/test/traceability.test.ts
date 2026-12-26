@@ -500,4 +500,79 @@ describe("Report traceability auditor & Agent JSON extraction", () => {
     expect(h5Date?.verified).toBe(false);
     expect(h5Date?.detail).toContain("待复核");
   });
+
+  it("flags swapped H-005 trade IDs (T-017/T-018) and falsified strategy max drawdown peak date (2014-07-03)", async () => {
+    const bt = await buildBacktest();
+    const cleanReport = [
+      "# 量化投研复盘报告：中证全指 (000985.CSI)",
+      "| 指标 | 策略 (Strategy) | 基准 (Benchmark) |",
+      "| :--- | :--- | :--- |",
+      "| **累计收益率** | **-8.14%** | **+88.44%** |",
+      "| **最大回撤** | **-59.82%** | -57.85% |",
+      "| **最大回撤峰谷** | 2015-06-12 -> 2025-04-07 | 2015-06-12 -> 2018-10-18 |",
+      "| **上涨段占比** | 33.3% | N/A |",
+      "",
+      "**1. H-005 (亏损最大)**",
+      "*   **交易编号**：买入 T-009 / 卖出 T-010",
+      "*   **持有区间**：2013-05-22 至 2013-06-28",
+      "*   **收益率**：**-14.67%**",
+      "",
+      "### 4.1 最大回撤深度分析",
+      "*   **峰值日期**：2015-06-12",
+      "*   **谷底日期**：2025-04-07",
+      "策略最大回撤 -59.82%（2015-06-12 至 2025-04-07）。",
+    ].join("\n");
+
+    const cleanAudit = auditReportTraceability(cleanReport, bt);
+    expect(cleanAudit.passed).toBe(true);
+    expect(cleanAudit.scorePct).toBe(100);
+
+    // 1. Replace H-005's T-009/T-010 with H-009's real trades T-017/T-018
+    const swappedTradesReport = cleanReport.replace(
+      "买入 T-009 / 卖出 T-010",
+      "买入 T-017 / 卖出 T-018",
+    );
+    const swappedTradesAudit = auditReportTraceability(swappedTradesReport, bt);
+    expect(swappedTradesAudit.passed).toBe(false);
+    expect(swappedTradesAudit.scorePct).toBeLessThan(100);
+    const h5Cite = swappedTradesAudit.citations.find(
+      (c) => c.token === "H-005",
+    );
+    expect(h5Cite?.verified).toBe(false);
+    expect(h5Cite?.detail).toContain("待复核");
+
+    // 2. Replace strategy max drawdown peak date 2015-06-12 -> 2014-07-03 (table, bullet, prose)
+    for (const [label, mutated] of [
+      [
+        "table",
+        cleanReport.replace(
+          "| **最大回撤峰谷** | 2015-06-12 -> 2025-04-07 |",
+          "| **最大回撤峰谷** | 2014-07-03 -> 2025-04-07 |",
+        ),
+      ],
+      [
+        "bullet",
+        cleanReport.replace(
+          "**峰值日期**：2015-06-12",
+          "**峰值日期**：2014-07-03",
+        ),
+      ],
+      [
+        "prose",
+        cleanReport.replace(
+          "策略最大回撤 -59.82%（2015-06-12 至 2025-04-07）",
+          "策略最大回撤 -59.82%（2014-07-03 至 2025-04-07）",
+        ),
+      ],
+    ] as const) {
+      const a = auditReportTraceability(mutated, bt);
+      expect(a.passed, `expected ${label} peak mutation to fail`).toBe(false);
+      expect(a.scorePct).toBeLessThan(100);
+      const peakMetric = a.metricChecks.find(
+        (m) => m.label === "Max Drawdown Peak Date",
+      );
+      expect(peakMetric?.foundInReport).toBe(false);
+      expect(peakMetric?.mismatchDetail).toContain("待复核");
+    }
+  });
 });

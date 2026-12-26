@@ -343,4 +343,21 @@ describe("Lookahead-free backtest engine (DSH Chapter 10 reproduction)", () => {
       ),
     ).toBe(true);
   });
+
+  it("distinguishes T+1 Close vs T+1 Open fill-day exposure in exposureRatio on DSH Ch10", async () => {
+    const ds = await loadCsiDataset();
+    const closeRes = runBacktest(ds, {
+      ...DEFAULT_DSH_CH10_CONFIG,
+      executionTiming: "t1_close",
+    });
+    const openRes = runBacktest(ds, {
+      ...DEFAULT_DSH_CH10_CONFIG,
+      executionTiming: "t1_open",
+    });
+    expect(closeRes.tradingDays).toBe(3596);
+    // 36 T+1 Close buy days enter at close and must NOT be counted as intraday exposed (1868/3596 = 51.9%)
+    expect(closeRes.extra.exposureRatio).toBeCloseTo(1868 / 3596, 6);
+    // 36 T+1 Open buy days enter at open and ARE exposed during that trading day (1904/3596 = 52.9%)
+    expect(openRes.extra.exposureRatio).toBeCloseTo(1904 / 3596, 6);
+  });
 });

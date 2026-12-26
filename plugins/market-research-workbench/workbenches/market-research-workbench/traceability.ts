@@ -844,7 +844,13 @@ export function auditReportTraceability(
     benchmarkMaxDrawdown: [],
     positiveSegmentRatio: [],
   };
-  const troughDateClaims: string[] = [];
+  const strategyPeakDateClaims: string[] = [];
+  const strategyTroughDateClaims: string[] = [];
+  const benchmarkPeakDateClaims: string[] = [];
+  const benchmarkTroughDateClaims: string[] = [];
+  const DD_DATE_RANGE_RE =
+    /\b((?:19|20)\d{2}-\d{2}-\d{2})\b\s*(?:至|到|~|～|—|–|->|→|\bto\b|-)\s*\b((?:19|20)\d{2}-\d{2}-\d{2})\b/gi;
+  let inDrawdownSection: "strategy" | "benchmark" | null = null;
 
   const pushClaim = (key: MetricKey, claim: MetricClaim | null): void => {
     if (!claim) return;
@@ -940,18 +946,28 @@ export function auditReportTraceability(
             }
           } else if (
             /(?:最大回撤|max(?:imum)?\s*drawdown)/i.test(rowLabel) &&
-            !/(?:谷底|日期|date|trough|peak|峰值)/i.test(rowLabel)
+            !/(?:谷底|峰谷|峰日|谷日|起点|区间|起止|日期|date|trough|peak|window|period|峰值)/i.test(
+              rowLabel,
+            )
           ) {
             if (stratColIdx >= 0) {
               const m = PCT_CAPTURE_RE.exec(cells[stratColIdx]);
               if (m)
                 pushClaim("strategyMaxDrawdown", parsePctClaim(`${m[1]}%`));
+              for (const rm of cells[stratColIdx].matchAll(DD_DATE_RANGE_RE)) {
+                strategyPeakDateClaims.push(rm[1]);
+                strategyTroughDateClaims.push(rm[2]);
+              }
               handledComparisonRow = true;
             }
             if (benchColIdx >= 0) {
               const m = PCT_CAPTURE_RE.exec(cells[benchColIdx]);
               if (m)
                 pushClaim("benchmarkMaxDrawdown", parsePctClaim(`${m[1]}%`));
+              for (const rm of cells[benchColIdx].matchAll(DD_DATE_RANGE_RE)) {
+                benchmarkPeakDateClaims.push(rm[1]);
+                benchmarkTroughDateClaims.push(rm[2]);
+              }
               handledComparisonRow = true;
             }
           } else if (
@@ -966,18 +982,59 @@ export function auditReportTraceability(
               handledComparisonRow = true;
             }
           } else if (
-            /(?:最大回撤谷底|回撤谷底|回撤低点|trough\s*date)/i.test(
+            /(?:最大回撤峰谷|回撤峰谷|最大回撤区间|回撤区间|回撤起止|drawdown\s*(?:window|period|peak.*trough))/i.test(
               rowLabel,
-            ) &&
-            !BENCH_COL_RE.test(rowLabel)
+            )
           ) {
-            if (stratColIdx >= 0) {
+            if (stratColIdx >= 0 && !BENCH_COL_RE.test(rowLabel)) {
+              for (const rm of cells[stratColIdx].matchAll(DD_DATE_RANGE_RE)) {
+                strategyPeakDateClaims.push(rm[1]);
+                strategyTroughDateClaims.push(rm[2]);
+              }
+            }
+            if (benchColIdx >= 0 && !STRAT_COL_RE.test(rowLabel)) {
+              for (const rm of cells[benchColIdx].matchAll(DD_DATE_RANGE_RE)) {
+                benchmarkPeakDateClaims.push(rm[1]);
+                benchmarkTroughDateClaims.push(rm[2]);
+              }
+            }
+            handledComparisonRow = true;
+          } else if (
+            /(?:最大回撤峰|回撤峰|回撤起点|峰值日期|peak\s*date)/i.test(
+              rowLabel,
+            )
+          ) {
+            if (stratColIdx >= 0 && !BENCH_COL_RE.test(rowLabel)) {
               const dm2 = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/.exec(
                 cells[stratColIdx],
               );
-              if (dm2) troughDateClaims.push(dm2[1]);
-              handledComparisonRow = true;
+              if (dm2) strategyPeakDateClaims.push(dm2[1]);
             }
+            if (benchColIdx >= 0 && !STRAT_COL_RE.test(rowLabel)) {
+              const dm2 = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/.exec(
+                cells[benchColIdx],
+              );
+              if (dm2) benchmarkPeakDateClaims.push(dm2[1]);
+            }
+            handledComparisonRow = true;
+          } else if (
+            /(?:最大回撤谷底|回撤谷底|回撤低点|谷底日期|trough\s*date)/i.test(
+              rowLabel,
+            )
+          ) {
+            if (stratColIdx >= 0 && !BENCH_COL_RE.test(rowLabel)) {
+              const dm2 = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/.exec(
+                cells[stratColIdx],
+              );
+              if (dm2) strategyTroughDateClaims.push(dm2[1]);
+            }
+            if (benchColIdx >= 0 && !STRAT_COL_RE.test(rowLabel)) {
+              const dm2 = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/.exec(
+                cells[benchColIdx],
+              );
+              if (dm2) benchmarkTroughDateClaims.push(dm2[1]);
+            }
+            handledComparisonRow = true;
           }
         }
 
@@ -1111,9 +1168,15 @@ export function auditReportTraceability(
         } else if (
           firstPct &&
           /(?:最大回撤|max(?:imum)?\s*drawdown)/i.test(label) &&
-          !/(?:基准|benchmark|段内|持有段|谷底|日期|date)/i.test(label)
+          !/(?:基准|benchmark|段内|持有段|谷底|峰谷|峰日|谷日|起点|区间|起止|日期|date|peak|trough|峰值)/i.test(
+            label,
+          )
         ) {
           pushClaim("strategyMaxDrawdown", parsePctClaim(`${firstPct[1]}%`));
+          for (const rm of valueCells.matchAll(DD_DATE_RANGE_RE)) {
+            strategyPeakDateClaims.push(rm[1]);
+            strategyTroughDateClaims.push(rm[2]);
+          }
         } else if (
           firstPct &&
           /(?:上涨段占比|正收益(?:持有)?段占比|盈利(?:持有)?段占比|胜率|positive\s+(?:holding[-\s]?)?segment\s+ratio|winning\s+segment\s+ratio|win\s*rate)/i.test(
@@ -1122,11 +1185,40 @@ export function auditReportTraceability(
         ) {
           pushClaim("positiveSegmentRatio", parsePctClaim(`${firstPct[1]}%`));
         } else if (
-          /(?:最大回撤谷底|回撤谷底|回撤低点|trough\s*date)/i.test(label) &&
-          !/(?:基准|benchmark)/i.test(label)
+          /(?:最大回撤峰谷|回撤峰谷|最大回撤区间|回撤区间|回撤起止|drawdown\s*(?:window|period|peak.*trough))/i.test(
+            label,
+          )
         ) {
+          const isBench = /(?:基准|benchmark)/i.test(label);
+          for (const rm of valueCells.matchAll(DD_DATE_RANGE_RE)) {
+            if (isBench) {
+              benchmarkPeakDateClaims.push(rm[1]);
+              benchmarkTroughDateClaims.push(rm[2]);
+            } else {
+              strategyPeakDateClaims.push(rm[1]);
+              strategyTroughDateClaims.push(rm[2]);
+            }
+          }
+        } else if (
+          /(?:最大回撤峰|回撤峰|回撤起点|峰值日期|peak\s*date)/i.test(label)
+        ) {
+          const isBench = /(?:基准|benchmark)/i.test(label);
           const dm2 = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/.exec(valueCells);
-          if (dm2) troughDateClaims.push(dm2[1]);
+          if (dm2) {
+            if (isBench) benchmarkPeakDateClaims.push(dm2[1]);
+            else strategyPeakDateClaims.push(dm2[1]);
+          }
+        } else if (
+          /(?:最大回撤谷底|回撤谷底|回撤低点|谷底日期|trough\s*date)/i.test(
+            label,
+          )
+        ) {
+          const isBench = /(?:基准|benchmark)/i.test(label);
+          const dm2 = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/.exec(valueCells);
+          if (dm2) {
+            if (isBench) benchmarkTroughDateClaims.push(dm2[1]);
+            else strategyTroughDateClaims.push(dm2[1]);
+          }
         }
       }
       continue;
@@ -1134,6 +1226,19 @@ export function auditReportTraceability(
 
     activeHeaders = null;
     const cleanLine = stripMd(rawLine);
+    if (/^\s*#{1,6}\s+/.test(rawLine)) {
+      if (/(?:最大回撤|drawdown)/i.test(cleanLine)) {
+        inDrawdownSection =
+          /(?:基准|benchmark)/i.test(cleanLine) &&
+          !/(?:策略|组合|strategy)/i.test(cleanLine)
+            ? "benchmark"
+            : "strategy";
+      } else {
+        inDrawdownSection = null;
+      }
+    } else if (/^\s*[-*_]{3,}\s*$/.test(rawLine)) {
+      inDrawdownSection = null;
+    }
     // Split line into sentences so metric context stays scoped
     const sentences = cleanLine
       .split(/(?<=[。；;!！?？])/)
@@ -1321,14 +1426,73 @@ export function auditReportTraceability(
           pushClaim("positiveSegmentRatio", parsePctClaim(`${m[1]}%`));
         }
 
-        // Explicit Max Drawdown Trough Date claims
-        const troughRe =
-          /(?:(?:策略)?最大回撤谷底(?:日|日期)?|回撤谷底(?:日|日期)?|回撤低点(?:日|日期)?|max(?:imum)?\s+drawdown\s+trough\s*date)\s*(?:为|是|在|于|:|：|=|\bis\b|\bon\b)?\s*((?:19|20)\d{2}-\d{2}-\d{2})/gi;
-        for (const m of clause.matchAll(troughRe)) {
+        // Drawdown event peak -> trough date range attached to Max Drawdown in prose
+        const ddRangeContextRe =
+          /(?:(?:同期)?(?:买入持有(?:基准)?|基准)|benchmark|buy[-\s]*and[-\s]*hold|(?:本|该)?(?:策略|组合)|strategy)?(?:[（(][^）)\n]{1,20}[）)])?\s*(?:的)?(?:最大回撤(?:率|幅度|峰谷|区间|起止)?|max(?:imum)?\s+drawdown)[^。；;\n]{0,40}?\b((?:19|20)\d{2}-\d{2}-\d{2})\b\s*(?:至|到|~|～|—|–|->|→|\bto\b|-)\s*\b((?:19|20)\d{2}-\d{2}-\d{2})\b/gi;
+        for (const m of clause.matchAll(ddRangeContextRe)) {
+          const head = m[0].slice(
+            0,
+            m[0].search(/\b(?:19|20)\d{2}-\d{2}-\d{2}\b/),
+          );
+          if (/(?:段内|持有段|segment|H-\d{2,})/i.test(head)) continue;
+          const isBench =
+            /(?:基准|买入持有|benchmark|buy[-\s]*and[-\s]*hold)/i.test(head) &&
+            !/(?:策略|组合|strategy)/i.test(head);
+          if (isBench) {
+            benchmarkPeakDateClaims.push(m[1]);
+            benchmarkTroughDateClaims.push(m[2]);
+          } else {
+            strategyPeakDateClaims.push(m[1]);
+            strategyTroughDateClaims.push(m[2]);
+          }
+        }
+
+        // Explicit Max Drawdown Peak Date claims (prose or drawdown-section bullets like "峰值日期：2015-06-12")
+        const peakRe =
+          /(?:(?:策略|组合|基准|benchmark)?(?:最大)?回撤(?:峰值?|高点|起点|峰日)(?:日期|日)?|max(?:imum)?\s+drawdown\s+peak\s*date|(?:峰值|高点)(?:日期|日))\s*(?:为|是|在|于|位于|:|：|=|（|\(|\bis\b|\bon\b)?\s*((?:19|20)\d{2}-\d{2}-\d{2})/gi;
+        for (const m of clause.matchAll(peakRe)) {
+          const matchedText = m[0];
+          const isBarePeakLabel =
+            /^(?:峰值|高点)(?:日期|日)/.test(matchedText.trim()) &&
+            !/(?:回撤|drawdown)/i.test(clause);
+          if (isBarePeakLabel && !inDrawdownSection) continue;
           const start = m.index ?? 0;
-          const before = clause.slice(Math.max(0, start - 10), start);
-          if (/(?:基准|benchmark)/i.test(before)) continue;
-          troughDateClaims.push(m[1]);
+          const before = clause.slice(Math.max(0, start - 12), start);
+          const isBench =
+            /(?:基准|benchmark)/i.test(before + matchedText) &&
+            !/(?:策略|组合|strategy)/i.test(before + matchedText);
+          if (
+            isBench ||
+            (isBarePeakLabel && inDrawdownSection === "benchmark")
+          ) {
+            benchmarkPeakDateClaims.push(m[1]);
+          } else {
+            strategyPeakDateClaims.push(m[1]);
+          }
+        }
+
+        // Explicit Max Drawdown Trough Date claims (prose or drawdown-section bullets like "谷底日期：2025-04-07")
+        const troughRe =
+          /(?:(?:策略|组合|基准|benchmark)?(?:最大)?回撤(?:谷底|低点|谷日)(?:日期|日)?|max(?:imum)?\s+drawdown\s+trough\s*date|(?:谷底|低点)(?:日期|日)?(?:推迟至|落于|位于)?)\s*(?:为|是|在|于|位于|推迟至|至|:|：|=|（|\(|\bis\b|\bon\b)?\s*((?:19|20)\d{2}-\d{2}-\d{2})/gi;
+        for (const m of clause.matchAll(troughRe)) {
+          const matchedText = m[0];
+          const isBareTroughLabel =
+            /^(?:谷底|低点)/.test(matchedText.trim()) &&
+            !/(?:回撤|drawdown)/i.test(clause);
+          if (isBareTroughLabel && !inDrawdownSection) continue;
+          const start = m.index ?? 0;
+          const before = clause.slice(Math.max(0, start - 12), start);
+          const isBench =
+            /(?:基准|benchmark)/i.test(before + matchedText) &&
+            !/(?:策略|组合|strategy)/i.test(before + matchedText);
+          if (
+            isBench ||
+            (isBareTroughLabel && inDrawdownSection === "benchmark")
+          ) {
+            benchmarkTroughDateClaims.push(m[1]);
+          } else {
+            strategyTroughDateClaims.push(m[1]);
+          }
         }
       }
     }
@@ -1445,21 +1609,27 @@ export function auditReportTraceability(
     };
   };
 
-  const evalTroughDateMetric = (): TraceabilityMetricCheck => {
-    const expectedDate = bt.strategy.maxDrawdownTroughDate;
-    const wrongClaim = troughDateClaims.find((d) => d !== expectedDate);
+  const evalDateEventMetric = (
+    label: string,
+    expectedDate: string,
+    claims: string[],
+    allowMarkdownFallback: boolean,
+  ): TraceabilityMetricCheck => {
+    const wrongClaim = claims.find((d) => d !== expectedDate);
     if (wrongClaim) {
       return {
-        label: "Max Drawdown Trough Date",
+        label,
         expected: expectedDate,
         foundInReport: false,
         claimed: wrongClaim,
-        mismatchDetail: `待复核: Max Drawdown Trough Date claimed ${wrongClaim}, ledger is ${expectedDate}`,
+        mismatchDetail: `待复核: ${label} claimed ${wrongClaim}, ledger is ${expectedDate}`,
       };
     }
-    const found = markdown.includes(expectedDate);
+    const found =
+      claims.includes(expectedDate) ||
+      (allowMarkdownFallback && markdown.includes(expectedDate));
     return {
-      label: "Max Drawdown Trough Date",
+      label,
       expected: expectedDate,
       foundInReport: found,
       ...(found ? { claimed: expectedDate } : {}),
@@ -1487,8 +1657,43 @@ export function auditReportTraceability(
       bt.extra.positiveSegmentRatio,
       metricClaims.positiveSegmentRatio,
     ),
-    evalTroughDateMetric(),
+    evalDateEventMetric(
+      "Max Drawdown Trough Date",
+      bt.strategy.maxDrawdownTroughDate,
+      strategyTroughDateClaims,
+      true,
+    ),
   ];
+  if (strategyPeakDateClaims.length > 0) {
+    metricChecks.push(
+      evalDateEventMetric(
+        "Max Drawdown Peak Date",
+        bt.strategy.maxDrawdownPeakDate,
+        strategyPeakDateClaims,
+        false,
+      ),
+    );
+  }
+  if (benchmarkPeakDateClaims.length > 0) {
+    metricChecks.push(
+      evalDateEventMetric(
+        "Benchmark Max Drawdown Peak Date",
+        bt.benchmark.maxDrawdownPeakDate,
+        benchmarkPeakDateClaims,
+        false,
+      ),
+    );
+  }
+  if (benchmarkTroughDateClaims.length > 0) {
+    metricChecks.push(
+      evalDateEventMetric(
+        "Benchmark Max Drawdown Trough Date",
+        bt.benchmark.maxDrawdownTroughDate,
+        benchmarkTroughDateClaims,
+        false,
+      ),
+    );
+  }
 
   if (metricClaims.strategyAnnReturn.length > 0) {
     metricChecks.push(
@@ -1535,6 +1740,9 @@ export function auditReportTraceability(
   const SEG_DATE_RANGE_RE =
     /\b((?:19|20)\d{2}-\d{2}-\d{2})\b\s*(?:至|到|~|～|—|–|->|→|\bto\b|-)\s*\b((?:19|20)\d{2}-\d{2}-\d{2})\b/gi;
   const SEG_SINGLE_DATE_RE = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/g;
+  const SEG_TRADE_RANGE_RE =
+    /\b(T-\d{2,})\b\s*(?:至|到|~|～|—|–|->|→|\/|\bto\b|-)\s*\b(T-\d{2,})\b/gi;
+  const SEG_SINGLE_TRADE_RE = /\b(T-\d{2,})\b/g;
   const SEG_PCT_GLOBAL_RE = /([+−-]?\s*\d+(?:\.\d+)?)\s*%/g;
 
   const verifySegmentSpan = (
@@ -1542,6 +1750,7 @@ export function auditReportTraceability(
     spanText: string,
     checkDates: boolean,
     checkReturn: boolean,
+    checkTrades = true,
   ): void => {
     const seg = segMap.get(segId);
     if (!seg) return;
@@ -1649,6 +1858,72 @@ export function auditReportTraceability(
         }
       }
     }
+
+    if (checkTrades) {
+      const coveredTradePositions: Array<[number, number]> = [];
+      for (const trm of spanText.matchAll(SEG_TRADE_RANGE_RE)) {
+        const t1 = trm[1];
+        const t2 = trm[2];
+        const sIdx = trm.index ?? 0;
+        coveredTradePositions.push([sIdx, sIdx + trm[0].length]);
+        if (t1 !== seg.entryTradeId || t2 !== seg.exitTradeId) {
+          addSegMismatch(
+            segId,
+            `trades claimed ${t1} -> ${t2}, ledger is ${seg.entryTradeId} -> ${seg.exitTradeId ?? "open"}`,
+          );
+        }
+      }
+      for (const tm of spanText.matchAll(SEG_SINGLE_TRADE_RE)) {
+        const tid = tm[1];
+        const sIdx = tm.index ?? 0;
+        if (coveredTradePositions.some(([cs, ce]) => sIdx >= cs && sIdx < ce)) {
+          continue;
+        }
+        const rawBefore = spanText.slice(Math.max(0, sIdx - 14), sIdx);
+        const beforeBoundary = Math.max(
+          rawBefore.lastIndexOf("至"),
+          rawBefore.lastIndexOf("到"),
+          rawBefore.lastIndexOf("→"),
+          rawBefore.lastIndexOf(">"),
+          rawBefore.lastIndexOf("/"),
+          rawBefore.lastIndexOf("／"),
+          rawBefore.lastIndexOf("，"),
+          rawBefore.lastIndexOf(","),
+        );
+        const before =
+          beforeBoundary >= 0 ? rawBefore.slice(beforeBoundary + 1) : rawBefore;
+        const after = spanText.slice(
+          sIdx + tid.length,
+          Math.min(spanText.length, sIdx + tid.length + 12),
+        );
+        const looksEntry =
+          /(?:买入|建仓|入场|开仓|entry|buy)/i.test(before) ||
+          /^[）)\s]*(?:买入|建仓|入场|开仓)/.test(after);
+        const looksExit =
+          /(?:卖出|平仓|出场|离场|exit|sell)/i.test(before) ||
+          /^[）)\s]*(?:卖出|平仓|出场|离场)/.test(after);
+        if (looksEntry && !looksExit) {
+          if (tid !== seg.entryTradeId) {
+            addSegMismatch(
+              segId,
+              `entryTradeId claimed ${tid}, ledger is ${seg.entryTradeId}`,
+            );
+          }
+        } else if (looksExit && !looksEntry) {
+          if (!seg.exitTradeId || tid !== seg.exitTradeId) {
+            addSegMismatch(
+              segId,
+              `exitTradeId claimed ${tid}, ledger is ${seg.exitTradeId ?? "open"}`,
+            );
+          }
+        } else if (tid !== seg.entryTradeId && tid !== seg.exitTradeId) {
+          addSegMismatch(
+            segId,
+            `trade claimed ${tid}, ledger is ${seg.entryTradeId} -> ${seg.exitTradeId ?? "open"}`,
+          );
+        }
+      }
+    }
   };
 
   let segTableHeaders: string[] | null = null;
@@ -1691,11 +1966,12 @@ export function auditReportTraceability(
         const segId = rowIds[0];
         const seg = segMap.get(segId)!;
         const rowDates: string[] = [];
+        const rowTrades: string[] = [];
         for (let c = 0; c < cells.length; c++) {
           const hdr = segTableHeaders?.[c] ?? "";
           const cell = cells[c];
           if (/\bH-\d{2,}\b/.test(cell)) {
-            verifySegmentSpan(segId, cell, true, true);
+            verifySegmentSpan(segId, cell, true, true, true);
             continue;
           }
           const isSkipPctCol =
@@ -1714,6 +1990,13 @@ export function auditReportTraceability(
                 `entryDate claimed ${dm2[1]}, ledger is ${seg.entryDate}`,
               );
             }
+            const tm2 = /\b(T-\d{2,})\b/.exec(cell);
+            if (tm2 && tm2[1] !== seg.entryTradeId) {
+              addSegMismatch(
+                segId,
+                `entryTradeId claimed ${tm2[1]}, ledger is ${seg.entryTradeId}`,
+              );
+            }
           } else if (isExitHdr && !isEntryHdr) {
             const dm2 = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/.exec(cell);
             if (dm2 && dm2[1] !== seg.exitDate) {
@@ -1722,10 +2005,20 @@ export function auditReportTraceability(
                 `exitDate claimed ${dm2[1]}, ledger is ${seg.exitDate}`,
               );
             }
+            const tm2 = /\b(T-\d{2,})\b/.exec(cell);
+            if (tm2 && (!seg.exitTradeId || tm2[1] !== seg.exitTradeId)) {
+              addSegMismatch(
+                segId,
+                `exitTradeId claimed ${tm2[1]}, ledger is ${seg.exitTradeId ?? "open"}`,
+              );
+            }
           } else {
-            verifySegmentSpan(segId, cell, true, !isSkipPctCol);
+            verifySegmentSpan(segId, cell, true, !isSkipPctCol, true);
             for (const dm2 of cell.matchAll(SEG_SINGLE_DATE_RE)) {
               rowDates.push(dm2[1]);
+            }
+            for (const tm2 of cell.matchAll(SEG_SINGLE_TRADE_RE)) {
+              rowTrades.push(tm2[1]);
             }
           }
         }
@@ -1736,6 +2029,16 @@ export function auditReportTraceability(
           addSegMismatch(
             segId,
             `dates claimed ${rowDates[0]} -> ${rowDates[1]}, ledger is ${seg.entryDate} -> ${seg.exitDate}`,
+          );
+        }
+        if (
+          rowTrades.length === 2 &&
+          (rowTrades[0] !== seg.entryTradeId ||
+            rowTrades[1] !== seg.exitTradeId)
+        ) {
+          addSegMismatch(
+            segId,
+            `trades claimed ${rowTrades[0]} -> ${rowTrades[1]}, ledger is ${seg.entryTradeId} -> ${seg.exitTradeId ?? "open"}`,
           );
         }
       }
@@ -1773,6 +2076,7 @@ export function auditReportTraceability(
       if (SEG_ATTR_LINE_RE.test(trimmedClean)) {
         const labelPrefix =
           trimmedClean.replace(/^[-*+•]\s+/, "").split(/[:：]/)[0] ?? "";
+        const hasTradeIds = /\bT-\d{2,}\b/.test(trimmedClean);
         if (!SEG_NARRATIVE_LABEL_RE.test(labelPrefix)) {
           const checkDateAttr =
             SEG_DATE_ATTR_RE.test(labelPrefix) ||
@@ -1780,14 +2084,17 @@ export function auditReportTraceability(
           const checkRetAttr =
             SEG_RETURN_ATTR_RE.test(labelPrefix) &&
             !SEG_NON_RETURN_LABEL_RE.test(labelPrefix);
-          if (checkDateAttr || checkRetAttr) {
+          if (checkDateAttr || checkRetAttr || hasTradeIds) {
             verifySegmentSpan(
               activeBlockSegId,
               trimmedClean,
               checkDateAttr,
               checkRetAttr,
+              hasTradeIds,
             );
           }
+        } else if (hasTradeIds) {
+          verifySegmentSpan(activeBlockSegId, trimmedClean, false, false, true);
         }
         continue;
       }

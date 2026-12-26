@@ -324,4 +324,60 @@ describe("Market Research Workbench HTTP handler", () => {
       ).toBe(false);
     }
   });
+
+  it("flags swapped H-005 trade IDs (T-017/T-018) and falsified strategy max drawdown peak date (2014-07-03) via /agent/report", async () => {
+    const baseReport = [
+      "# DSH 第 10 章复盘",
+      "| 指标 | 策略 | 基准 |",
+      "|---|---|---|",
+      "| 累计收益率 | -8.14% | +88.44% |",
+      "| 最大回撤 | -59.82% | -57.85% |",
+      "| 最大回撤峰谷 | 2015-06-12 -> 2025-04-07 | 2015-06-12 -> 2018-10-18 |",
+      "| 上涨段占比 | 33.3% | N/A |",
+      "",
+      "**1. H-005 (亏损最大)**",
+      "* **交易编号**：买入 T-009 / 卖出 T-010",
+      "* **持有区间**：2013-05-22 至 2013-06-28",
+      "* **收益率**：**-14.67%**",
+    ].join("\n");
+
+    const runCase = async (replyText: string) => {
+      const dir = await mkdtemp(path.join(tmpdir(), "mr-wb-segtrade-"));
+      tempDirs.push(dir);
+      const host = createMockHost(dir, () => replyText);
+      const handler = createWorkbenchHandler(host);
+      await handler.handle(req("POST", "/presets/dsh-ch10", {}));
+      const res = await handler.handle(
+        req("POST", "/agent/report", { language: "zh" }),
+      );
+      expect(res.status).toBe(200);
+      return (res.body as { report: { traceability: any } }).report
+        .traceability;
+    };
+
+    const swappedTrades = await runCase(
+      baseReport.replace("买入 T-009 / 卖出 T-010", "买入 T-017 / 卖出 T-018"),
+    );
+    expect(swappedTrades.passed).toBe(false);
+    expect(swappedTrades.scorePct).toBeLessThan(100);
+    expect(
+      swappedTrades.citations.find(
+        (c: { token: string }) => c.token === "H-005",
+      )?.verified,
+    ).toBe(false);
+
+    const falsifiedPeak = await runCase(
+      baseReport.replace(
+        "| 最大回撤峰谷 | 2015-06-12 -> 2025-04-07 |",
+        "| 最大回撤峰谷 | 2014-07-03 -> 2025-04-07 |",
+      ),
+    );
+    expect(falsifiedPeak.passed).toBe(false);
+    expect(falsifiedPeak.scorePct).toBeLessThan(100);
+    expect(
+      falsifiedPeak.metricChecks.find(
+        (m: { label: string }) => m.label === "Max Drawdown Peak Date",
+      )?.foundInReport,
+    ).toBe(false);
+  });
 });
