@@ -72,7 +72,7 @@ export function extractJsonObject(text: string): Record<string, unknown> {
   for (
     let start = trimmed.lastIndexOf("{");
     start >= 0;
-    start = trimmed.lastIndexOf("{", start - 1)
+    start = start > 0 ? trimmed.lastIndexOf("{", start - 1) : -1
   ) {
     let depth = 0;
     let inStr = false;

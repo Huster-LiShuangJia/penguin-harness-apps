@@ -264,4 +264,83 @@ describe("ecommerce-selection-workbench HTTP handler", () => {
       expect(cite?.detail).toContain(expectedMetric);
     }
   });
+
+  it("handles pre/post-promo unit GP in prose/tables via /agent/report and fails cleanly on truncated JSON in /agent/parse-promo", async () => {
+    const dir0 = await mkdtemp(path.join(os.tmpdir(), "ecom-wb-state-"));
+    tempDirs.push(dir0);
+    const stateRes = await createWorkbenchHandler(
+      createMockHost(dir0, { responder: () => "" }),
+    ).handle(mkReq("GET", "/state"));
+    const st = stateRes.body as {
+      analysis: {
+        products: Array<{
+          productId: string;
+          grossMarginRate: number;
+          returnRate: number;
+        }>;
+        portfolio: {
+          weightedGrossMarginRate: number;
+          totalGmv30d: number;
+          totalGrossProfit30d: number;
+          highestRiskSkuId: string;
+        };
+      };
+    };
+    const risk = st.analysis.products.find(
+      (p) => p.productId === st.analysis.portfolio.highestRiskSkuId,
+    )!;
+    const runnerUp = st.analysis.products[1];
+    const baseGood = [
+      `组合加权毛利率为 ${(st.analysis.portfolio.weightedGrossMarginRate * 100).toFixed(2)}%。`,
+      `30 日总 GMV 为 ${st.analysis.portfolio.totalGmv30d.toFixed(2)}，总毛利 ${st.analysis.portfolio.totalGrossProfit30d.toFixed(2)}。`,
+      `高风险预警款为 ${risk.productId}（退货率 ${(risk.returnRate * 100).toFixed(1)}%），次选款 ${runnerUp.productId}（毛利率 ${(runnerUp.grossMarginRate * 100).toFixed(2)}%）。`,
+      "SKU-105（原始第 6 行，评价 R-025）毛利率 68.07%，毛利保本增幅 +28.27%，保本销量 1,437 件，促销价 101.15 元，折后单位毛利 63.15 元。",
+    ].join("\n");
+
+    const runReport = async (text: string) => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), "ecom-wb-prepost-"));
+      tempDirs.push(dir);
+      const host = createMockHost(dir, { responder: () => text });
+      const handler = createWorkbenchHandler(host);
+      const res = await handler.handle(
+        mkReq("POST", "/agent/report", { language: "zh" }),
+      );
+      expect(res.status).toBe(200);
+      return (res.body as { report: { traceability: any } }).report
+        .traceability;
+    };
+
+    const badPre = await runReport(
+      baseGood.replace(
+        "促销价 101.15 元",
+        "折前单位毛利 -99 元，促销价 101.15 元",
+      ),
+    );
+    expect(badPre.passed).toBe(false);
+    expect(badPre.scorePct).toBeLessThan(100);
+
+    const okTable = await runReport(
+      [
+        baseGood,
+        "",
+        "| SKU | 促销价 | 促销后单位毛利 |",
+        "|---|---:|---:|",
+        "| SKU-105 | 101.15 | 63.15 |",
+      ].join("\n"),
+    );
+    expect(okTable.passed).toBe(true);
+    expect(okTable.scorePct).toBe(100);
+
+    // Truncated JSON starting at index 0 must return a parse error immediately instead of hanging
+    const dir3 = await mkdtemp(path.join(os.tmpdir(), "ecom-wb-trunc-"));
+    tempDirs.push(dir3);
+    const host3 = createMockHost(dir3, { responder: () => '{"mode":' });
+    const handler3 = createWorkbenchHandler(host3);
+    const t0 = Date.now();
+    const parseRes = await handler3.handle(
+      mkReq("POST", "/agent/parse-promo", { instruction: "全场85折" }),
+    );
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(parseRes.status).toBeGreaterThanOrEqual(400);
+  });
 });

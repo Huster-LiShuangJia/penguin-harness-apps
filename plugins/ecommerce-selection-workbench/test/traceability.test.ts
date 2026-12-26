@@ -1,3 +1,4 @@
+import { extractJsonObject } from "../workbenches/ecommerce-selection-workbench/agent.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -644,5 +645,98 @@ describe("traceability ledger & report citation auditor", () => {
     );
     expect(exactCustomAudit.passed).toBe(true);
     expect(exactCustomAudit.scorePct).toBe(100);
+  });
+
+  it("unifies pre-promo and post-promo unit gross profit checks across prose and Markdown tables", async () => {
+    const { dataset, analysis } = await loadFixture();
+    const sku105 = analysis.products.find((p) => p.productId === "SKU-105")!;
+    const runnerUp = analysis.products[1];
+    const risk = analysis.products.find(
+      (p) => p.productId === analysis.portfolio.highestRiskSkuId,
+    )!;
+    expect(sku105.unitGrossProfit).toBeCloseTo(81, 2);
+
+    const commonLines = [
+      `组合加权毛利率为 ${(analysis.portfolio.weightedGrossMarginRate * 100).toFixed(2)}%。`,
+      `30 日总 GMV 为 ${analysis.portfolio.totalGmv30d.toFixed(2)}，总毛利 ${analysis.portfolio.totalGrossProfit30d.toFixed(2)}。`,
+      `高风险预警款为 ${risk.productId}（退货率 ${(risk.returnRate * 100).toFixed(1)}%），次选款 ${runnerUp.productId}（毛利率 ${(runnerUp.grossMarginRate * 100).toFixed(2)}%）。`,
+    ];
+    const goodMd = [
+      ...commonLines,
+      `主推 SKU-105（原始第 6 行，评价 R-025）毛利率 ${(sku105.grossMarginRate * 100).toFixed(2)}%，毛利保本增幅 +28.27%，保本销量 1,437 件，促销价 101.15 元，折后单位毛利 63.15 元。`,
+    ].join("\n");
+
+    // 1. Prepending falsified pre-promo unit GP (-99 vs 81) before promo price MUST fail
+    const badPreGpMd = goodMd.replace(
+      "促销价 101.15 元",
+      "折前单位毛利 -99 元，促销价 101.15 元",
+    );
+    const badPreAudit = auditReportTraceability(badPreGpMd, dataset, analysis);
+    expect(badPreAudit.passed).toBe(false);
+    expect(badPreAudit.scorePct).toBeLessThan(100);
+    const preCite = badPreAudit.citations.find((c) => c.token === "SKU-105");
+    expect(preCite?.verified).toBe(false);
+    expect(preCite?.detail).toContain(
+      "Unit Gross Profit claimed -99.00, ledger is 81.00",
+    );
+
+    // 2. Accurate pre-promo unit GP (81) passes at 100%
+    const okPreGpMd = goodMd.replace(
+      "促销价 101.15 元",
+      "折前单位毛利 81 元，促销价 101.15 元",
+    );
+    const okPreAudit = auditReportTraceability(okPreGpMd, dataset, analysis);
+    expect(okPreAudit.passed).toBe(true);
+    expect(okPreAudit.scorePct).toBe(100);
+
+    // 3. Appending Markdown table with header "SKU | 促销价 | 促销后单位毛利" and accurate 63.15 MUST pass at 100%
+    const goodTableMd = [
+      goodMd,
+      "",
+      "| SKU | 促销价 | 促销后单位毛利 |",
+      "|---|---:|---:|",
+      "| SKU-105 | 101.15 | 63.15 |",
+    ].join("\n");
+    const goodTableAudit = auditReportTraceability(
+      goodTableMd,
+      dataset,
+      analysis,
+    );
+    expect(goodTableAudit.passed).toBe(true);
+    expect(goodTableAudit.scorePct).toBe(100);
+    expect(
+      goodTableAudit.citations.find((c) => c.token === "SKU-105")?.verified,
+    ).toBe(true);
+
+    // 4. Falsifying post-promo or pre-promo unit GP inside Markdown table fails cleanly
+    const badPostTableMd = goodTableMd.replace("| 63.15 |", "| -99 |");
+    expect(
+      auditReportTraceability(badPostTableMd, dataset, analysis).passed,
+    ).toBe(false);
+
+    const badPreTableMd = [
+      goodMd,
+      "",
+      "| SKU | 折前单位毛利 | 促销后单位毛利 |",
+      "|---|---:|---:|",
+      "| SKU-105 | -99 | 63.15 |",
+    ].join("\n");
+    const badPreTableAudit = auditReportTraceability(
+      badPreTableMd,
+      dataset,
+      analysis,
+    );
+    expect(badPreTableAudit.passed).toBe(false);
+    expect(
+      badPreTableAudit.citations.find((c) => c.token === "SKU-105")?.detail,
+    ).toContain("Unit Gross Profit");
+  });
+
+  it("exits cleanly on truncated JSON starting at index 0 without hanging", () => {
+    const t0 = Date.now();
+    expect(() => extractJsonObject('{"mode":')).toThrow();
+    expect(() => extractJsonObject('{"a": 1')).toThrow();
+    expect(() => extractJsonObject('prefix {"mode":')).toThrow();
+    expect(Date.now() - t0).toBeLessThan(200);
   });
 });

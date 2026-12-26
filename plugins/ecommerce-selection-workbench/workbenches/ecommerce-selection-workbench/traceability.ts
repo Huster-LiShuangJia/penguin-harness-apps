@@ -856,23 +856,10 @@ function extractSkuMetricClaims(
       } else if (
         !pctMatch &&
         numMatch &&
-        /(?:折前毛利|单位毛利|unit\s*gp)/i.test(h) &&
-        !/(?:折后|post)/i.test(h)
-      ) {
-        const val = Number(numMatch[1].replace(/,/g, ""));
-        addCheck(
-          "Unit Gross Profit",
-          val.toFixed(2),
-          product.unitGrossProfit.toFixed(2),
-          numClose(val, product.unitGrossProfit),
-        );
-      } else if (
-        !pctMatch &&
-        numMatch &&
-        /(?:折后(?:单位|单件|每件)?毛利|促销后?(?:单位|单件|每件)?毛利|post[- ]?(?:promo\s*)?unit\s*(?:gross\s*profit|gp)|discounted\s*unit\s*gross\s*profit)/i.test(
+        /(?:折后(?:单位|单件|每件)?毛利(?:额)?|(?:促销|活动|大促)后(?:单位|单件|每件)?毛利(?:额)?|(?:促销|活动|大促)(?:单位|单件|每件)毛利(?:额)?|post[- ]?(?:promo\s*)?unit\s*(?:gross\s*profit|gp)|discounted\s*unit\s*(?:gross\s*profit|gp))/i.test(
           h,
         ) &&
-        !/(?:率|margin)/i.test(h)
+        !/(?:折前|促销前|活动前|大促前|pre[- ]?promo|率|margin)/i.test(h)
       ) {
         if (sim) {
           const val = Number(numMatch[1].replace(/,/g, ""));
@@ -883,6 +870,21 @@ function extractSkuMetricClaims(
             numClose(val, sim.postUnitGrossProfit),
           );
         }
+      } else if (
+        !pctMatch &&
+        numMatch &&
+        /(?:(?:折前|促销前|活动前|大促前|原)(?:单位|单件|每件)?毛利(?:额)?|(?:单位|单件|每件)毛利(?:额)?|pre[- ]?promo\s+unit\s*(?:gross\s*profit|gp)|unit\s*(?:gross\s*profit|gp))/i.test(
+          h,
+        ) &&
+        !/(?:折后|促销后|活动后|大促后|post|discounted|率|margin)/i.test(h)
+      ) {
+        const val = Number(numMatch[1].replace(/,/g, ""));
+        addCheck(
+          "Unit Gross Profit",
+          val.toFixed(2),
+          product.unitGrossProfit.toFixed(2),
+          numClose(val, product.unitGrossProfit),
+        );
       } else if (
         !pctMatch &&
         numMatch &&
@@ -1236,10 +1238,13 @@ function extractSkuMetricClaims(
         );
       }
 
-      // 2d-vi. Post-Promo Unit Gross Profit in prose (e.g. "折后单位毛利 63.15 元", "折后单位毛利 -99 元", "post-promo unit gross profit ¥63.15")
+      // 2d-vi. Post-Promo Unit Gross Profit in prose (e.g. "折后单位毛利 63.15 元", "促销后单位毛利 63.15 元", "折后单位毛利 -99 元")
       const postUnitGpRe =
-        /(?:折后(?:单位|单件|每件)?毛利(?:额)?|促销后?(?:单位|单件|每件)?毛利(?:额)?|活动后?(?:单位|单件|每件)?毛利(?:额)?|\bpost[- ]?promo\s+unit\s+(?:gross\s+profit|gp)\b|\bdiscounted\s+unit\s+(?:gross\s+profit|gp)\b|\bpost\s+unit\s+gp\b)(?!率)\s*(?:为|是|降至|降为|达|达到|约|约为|:|：|=|\bis\b|\bat\b|\bof\b)?\s*([+−-])?\s*(?:¥|￥|\$|RMB|CNY)?\s*([+−-]?\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(?:元|块|RMB|CNY))?(?!\s*(?:%|折|件|台|套|个|只|天|日))/gi;
+        /(?:折后(?:单位|单件|每件)?毛利(?:额)?|(?:促销|活动|大促)后(?:单位|单件|每件)?毛利(?:额)?|(?:促销|活动|大促)(?:单位|单件|每件)毛利(?:额)?|\bpost[- ]?promo\s+unit\s+(?:gross\s+profit|gp)\b|\bdiscounted\s+unit\s+(?:gross\s+profit|gp)\b|\bpost\s+unit\s+gp\b)(?!率)\s*(?:为|是|降至|降为|达|达到|约|约为|:|：|=|\bis\b|\bat\b|\bof\b)?\s*([+−-])?\s*(?:¥|￥|\$|RMB|CNY)?\s*([+−-]?\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(?:元|块|RMB|CNY))?(?!\s*(?:%|折|件|台|套|个|只|天|日))/gi;
+      const postUnitGpRanges: Array<[number, number]> = [];
       for (const m of text.matchAll(postUnitGpRe)) {
+        const s = m.index ?? 0;
+        postUnitGpRanges.push([s, s + m[0].length]);
         const val = parseSignedCurrency(m[1], m[2]);
         if (!Number.isFinite(val)) continue;
         addCheck(
@@ -1247,6 +1252,31 @@ function extractSkuMetricClaims(
           val.toFixed(2),
           sim.postUnitGrossProfit.toFixed(2),
           numClose(val, sim.postUnitGrossProfit),
+        );
+      }
+
+      // 2d-vi-b. Pre-Promo / Baseline Unit Gross Profit in prose (e.g. "折前单位毛利 81 元", "折前单位毛利 -99 元", "单位毛利 81 元")
+      const preUnitGpRe =
+        /(?:(?:折前|促销前|活动前|大促前|原)(?:单位|单件|每件)?毛利(?:额)?|(?:单位|单件|每件)毛利(?:额)?|\bpre[- ]?promo\s+unit\s+(?:gross\s+profit|gp)\b|\bunit\s+(?:gross\s+profit|gp)\b)(?!率)\s*(?:为|是|达|达到|约|约为|:|：|=|\bis\b|\bat\b|\bof\b)?\s*([+−-])?\s*(?:¥|￥|\$|RMB|CNY)?\s*([+−-]?\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(?:元|块|RMB|CNY))?(?!\s*(?:%|折|件|台|套|个|只|天|日))/gi;
+      for (const m of text.matchAll(preUnitGpRe)) {
+        const s = m.index ?? 0;
+        const e = s + m[0].length;
+        if (postUnitGpRanges.some(([ps, pe]) => s < pe && e > ps)) continue;
+        const before = text.slice(Math.max(0, s - 12), s);
+        if (
+          /(?:折后|促销后|活动后|大促后|post[- ]?promo|post\s+|discounted)\s*$/i.test(
+            before,
+          )
+        ) {
+          continue;
+        }
+        const val = parseSignedCurrency(m[1], m[2]);
+        if (!Number.isFinite(val)) continue;
+        addCheck(
+          "Unit Gross Profit",
+          val.toFixed(2),
+          product.unitGrossProfit.toFixed(2),
+          numClose(val, product.unitGrossProfit),
         );
       }
 
