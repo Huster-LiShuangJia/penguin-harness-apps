@@ -1,5 +1,6 @@
 import type {
   BacktestResult,
+  SignalEvent,
   TraceabilityAudit,
   TraceabilityCitationCheck,
   TraceabilityMetricCheck,
@@ -647,6 +648,267 @@ function verifyTradeOccurrence(
   return issues;
 }
 
+interface SignalClaimOccurrence {
+  signalId: string;
+  span: string;
+  tableCells?: { headers: string[]; cells: string[] };
+}
+
+const SIGNAL_ID_RE = /\bS-\d{2,}\b/g;
+
+function collectSignalOccurrences(markdown: string): SignalClaimOccurrence[] {
+  const lines = markdown.split(/\r?\n/);
+  const out: SignalClaimOccurrence[] = [];
+  let activeHeaders: string[] | null = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (isTableRowLine(line)) {
+      if (isTableSeparatorLine(line)) continue;
+      if (i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+        activeHeaders = splitMarkdownTableRow(line);
+        continue;
+      }
+      const matches = [...line.matchAll(SIGNAL_ID_RE)];
+      if (matches.length === 0) continue;
+      const cells = splitMarkdownTableRow(line);
+      if (matches.length === 1) {
+        out.push({
+          signalId: matches[0][0],
+          span: line,
+          tableCells:
+            activeHeaders && activeHeaders.length === cells.length
+              ? { headers: activeHeaders, cells }
+              : undefined,
+        });
+      } else {
+        for (const cell of cells) {
+          for (const cm of cell.matchAll(SIGNAL_ID_RE)) {
+            out.push({ signalId: cm[0], span: cell });
+          }
+        }
+      }
+      continue;
+    }
+
+    activeHeaders = null;
+    if (!SIGNAL_ID_RE.test(line)) {
+      SIGNAL_ID_RE.lastIndex = 0;
+      continue;
+    }
+    SIGNAL_ID_RE.lastIndex = 0;
+
+    const sentences = line
+      .split(/(?<=[。；;!！?？])|(?<=\S)\.\s+(?=[A-Z\u4e00-\u9fff])/)
+      .filter((s) => s.length > 0);
+
+    for (const sentence of sentences) {
+      const matches = [...sentence.matchAll(SIGNAL_ID_RE)];
+      if (matches.length === 0) continue;
+
+      if (matches.length === 1) {
+        let span = sentence;
+        const isSingleSignalCardHeader =
+          !/\b[TH]-\d{2,}\b/.test(line) &&
+          sentences.length === 1 &&
+          /^(?:#{1,4}\s+|[-*]\s+|\d+\.\s+)?(?:\*\*)?[^。\n]{0,40}\bS-\d{2,}\b/.test(
+            line.trim(),
+          );
+        if (isSingleSignalCardHeader) {
+          const extra: string[] = [];
+          for (let j = i + 1; j < Math.min(lines.length, i + 7); j++) {
+            const next = lines[j];
+            if (!next.trim() || /^#{1,4}\s+/.test(next.trim())) break;
+            if (/\b(?:T|H|S)-\d{2,}\b/.test(next)) break;
+            if (
+              /^\s*(?:[-*]|\d+\.)\s+.*(?:方向|类型|信号|买卖|日期|时间|收盘|side|type|direction|date|close)/i.test(
+                next,
+              )
+            ) {
+              extra.push(next.trim());
+            } else {
+              break;
+            }
+          }
+          if (extra.length > 0) {
+            span = `${span} ; ${extra.join(" ; ")}`;
+          }
+        }
+        out.push({ signalId: matches[0][0], span });
+      } else {
+        const boundaries: number[] = [0];
+        for (let k = 0; k < matches.length - 1; k++) {
+          const leftEnd = (matches[k].index ?? 0) + matches[k][0].length;
+          const rightStart = matches[k + 1].index ?? leftEnd;
+          const gap = sentence.slice(leftEnd, rightStart);
+          const delimMatch =
+            /([/／]|->|→|[，,]|[至到]|\bto\b|[、]|[与和及]|\band\b)/i.exec(gap);
+          const splitAt = delimMatch
+            ? leftEnd + delimMatch.index
+            : leftEnd + Math.floor(gap.length / 2);
+          boundaries.push(splitAt);
+        }
+        boundaries.push(sentence.length);
+
+        for (let k = 0; k < matches.length; k++) {
+          const slice = sentence.slice(boundaries[k], boundaries[k + 1]).trim();
+          out.push({ signalId: matches[k][0], span: slice });
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
+function scopeSpanAroundSignal(span: string, signalId: string): string {
+  const idIdx = span.indexOf(signalId);
+  if (idIdx < 0) return span;
+  const idEnd = idIdx + signalId.length;
+  // Cut before/after unrelated Trade/Holding-segment IDs so a paired T+1 fill clause
+  // (e.g. "S-001（2012-02-22 买入）于次日 T-001（2012-02-23）成交") does not bleed into S-001.
+  let left = 0;
+  for (const m of span.slice(0, idIdx).matchAll(/\b[TH]-\d{2,}\b/g)) {
+    const pos = (m.index ?? 0) + m[0].length;
+    if (pos > left) left = pos;
+  }
+  let right = span.length;
+  const after = span.slice(idEnd);
+  const nextOther = /\b[TH]-\d{2,}\b/.exec(after);
+  if (nextOther && nextOther.index !== undefined) {
+    right = idEnd + nextOther.index;
+  }
+  return span.slice(left, right);
+}
+
+function extractClaimedSignalType(
+  span: string,
+  signalId: string,
+): "BUY" | "SELL" | null {
+  const scoped = scopeSpanAroundSignal(span, signalId);
+  const buyRe =
+    /买入|买进|买点|做多|金叉|上穿|看多|开仓|建仓|\bBUY\b|\bGOLDEN\s+CROSS\b|\bLONG\b/gi;
+  const sellRe =
+    /卖出|卖掉|卖点|平仓|清仓|死叉|下穿|看空|离场|出场|\bSELL\b|\bDEATH\s+CROSS\b|\bEXIT\b/gi;
+
+  const hits: Array<{ side: "BUY" | "SELL"; index: number }> = [];
+  for (const m of scoped.matchAll(buyRe)) {
+    hits.push({ side: "BUY", index: m.index ?? 0 });
+  }
+  for (const m of scoped.matchAll(sellRe)) {
+    hits.push({ side: "SELL", index: m.index ?? 0 });
+  }
+  if (hits.length === 0) return null;
+  const distinct = new Set(hits.map((h) => h.side));
+  if (distinct.size === 1) return hits[0].side;
+
+  const idIdx = scoped.indexOf(signalId);
+  if (idIdx < 0) return null;
+  hits.sort((a, b) => Math.abs(a.index - idIdx) - Math.abs(b.index - idIdx));
+  return hits[0].side;
+}
+
+function extractSignalDates(
+  span: string,
+  signalId: string,
+): Array<{ date: string; isFillContext: boolean }> {
+  const scoped = scopeSpanAroundSignal(span, signalId);
+  const results: Array<{
+    date: string;
+    isFillContext: boolean;
+    index: number;
+  }> = [];
+  const checkFillContext = (start: number, end: number): boolean => {
+    const before = scoped.slice(Math.max(0, start - 14), start);
+    const after = scoped.slice(end, Math.min(scoped.length, end + 14));
+    const near = `${before} ${after}`;
+    const hasFillCue = /(?:成交日|成交日期|次日|T\+1|fill\s*date)/i.test(near);
+    const hasSignalCue = /(?:信号|发出|触发|signal)/i.test(near);
+    return hasFillCue && !hasSignalCue;
+  };
+  for (const m of scoped.matchAll(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/g)) {
+    const idx = m.index ?? 0;
+    results.push({
+      date: normalizeIsoDate(m[1], m[2], m[3]),
+      isFillContext: checkFillContext(idx, idx + m[0].length),
+      index: idx,
+    });
+  }
+  for (const m of scoped.matchAll(
+    /((?:19|20)\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/g,
+  )) {
+    const idx = m.index ?? 0;
+    results.push({
+      date: normalizeIsoDate(m[1], m[2], m[3]),
+      isFillContext: checkFillContext(idx, idx + m[0].length),
+      index: idx,
+    });
+  }
+  return results
+    .sort((a, b) => a.index - b.index)
+    .map(({ date, isFillContext }) => ({ date, isFillContext }));
+}
+
+function verifySignalOccurrence(
+  occ: SignalClaimOccurrence,
+  signal: SignalEvent,
+): string[] {
+  const issues: string[] = [];
+
+  // 1. Check signal direction (BUY vs SELL)
+  let claimedType = extractClaimedSignalType(occ.span, signal.id);
+  if (!claimedType && occ.tableCells) {
+    for (let c = 0; c < occ.tableCells.headers.length; c++) {
+      if (
+        /(?:方向|类型|信号|买卖|side|type|action|direction)/i.test(
+          occ.tableCells.headers[c],
+        )
+      ) {
+        claimedType = extractClaimedSignalType(
+          occ.tableCells.cells[c],
+          signal.id,
+        );
+        if (claimedType) break;
+      }
+    }
+  }
+  if (claimedType && claimedType !== signal.type) {
+    issues.push(`direction claimed ${claimedType} (ledger is ${signal.type})`);
+  }
+
+  // 2. Check signal date
+  let checkedViaTableDate = false;
+  if (occ.tableCells) {
+    for (let c = 0; c < occ.tableCells.headers.length; c++) {
+      const h = occ.tableCells.headers[c];
+      if (/(?:成交日|成交日期|fill\s*date|trade\s*date)/i.test(h)) continue;
+      if (!/(?:信号日|信号日期|日期|时间|signal\s*date|date)/i.test(h))
+        continue;
+      const cellDates = extractSignalDates(occ.tableCells.cells[c], signal.id);
+      if (cellDates.length === 0) continue;
+      checkedViaTableDate = true;
+      for (const d of cellDates) {
+        if (d.date !== signal.date) {
+          issues.push(
+            `signal date claimed ${d.date} (ledger is ${signal.date})`,
+          );
+        }
+      }
+    }
+  }
+  if (!checkedViaTableDate) {
+    const dates = extractSignalDates(occ.span, signal.id);
+    for (const d of dates) {
+      if (d.isFillContext) continue;
+      if (d.date !== signal.date) {
+        issues.push(`signal date claimed ${d.date} (ledger is ${signal.date})`);
+      }
+    }
+  }
+
+  return issues;
+}
+
 /**
  * Programmatically audit every cited trade ID (including claimed side, fill date,
  * and execution price), holding segment ID, signal ID, ISO date, and core numeric
@@ -757,12 +1019,48 @@ export function auditReportTraceability(
       ? `${s.entryDate} -> ${s.exitDate} (${fmtPct(s.returnPct)}, ${s.holdingDays}d, ${s.status})`
       : null;
   });
-  scanIds(/\bS-\d{2,}\b/g, "signal", (id) => {
-    const s = sigMap.get(id);
-    return s
-      ? `${s.type} signal on ${s.date} (close=${s.close.toFixed(2)})`
-      : null;
-  });
+  // Audit every occurrence of every cited signal ID (existence + direction + signal date)
+  const signalOccurrences = collectSignalOccurrences(markdown);
+  const occurrencesBySignal = new Map<string, SignalClaimOccurrence[]>();
+  for (const occ of signalOccurrences) {
+    const list = occurrencesBySignal.get(occ.signalId) ?? [];
+    list.push(occ);
+    occurrencesBySignal.set(occ.signalId, list);
+  }
+  for (const [id, occs] of occurrencesBySignal.entries()) {
+    seenTokens.add(id);
+    const sig = sigMap.get(id);
+    if (!sig) {
+      citations.push({
+        token: id,
+        kind: "signal",
+        verified: false,
+        detail: `ID '${id}' does not exist in this backtest ledger.`,
+      });
+      continue;
+    }
+    const mismatches = new Set<string>();
+    for (const occ of occs) {
+      for (const issue of verifySignalOccurrence(occ, sig)) {
+        mismatches.add(issue);
+      }
+    }
+    if (mismatches.size > 0) {
+      citations.push({
+        token: id,
+        kind: "signal",
+        verified: false,
+        detail: `待复核 (Review needed) — ${id} detail mismatch: ${[...mismatches].join("; ")} [ledger: ${sig.type} signal on ${sig.date}, close=${sig.close.toFixed(2)}].`,
+      });
+    } else {
+      citations.push({
+        token: id,
+        kind: "signal",
+        verified: true,
+        detail: `${sig.type} signal on ${sig.date} (close=${sig.close.toFixed(2)})`,
+      });
+    }
+  }
 
   // Check every ISO YYYY-MM-DD date appearing in the report body
   const dateRe = /\b(19|20)\d{2}-\d{2}-\d{2}\b/g;
@@ -848,6 +1146,33 @@ export function auditReportTraceability(
   const strategyTroughDateClaims: string[] = [];
   const benchmarkPeakDateClaims: string[] = [];
   const benchmarkTroughDateClaims: string[] = [];
+  const closedSegmentCountClaims: number[] = [];
+  const positiveSegmentCountClaims: number[] = [];
+  const totalSignalsClaims: number[] = [];
+  const buySignalsClaims: number[] = [];
+  const sellSignalsClaims: number[] = [];
+  const totalTradesClaims: number[] = [];
+  const avgHoldingDaysClaims: number[] = [];
+  const exposureRatioClaims: MetricClaim[] = [];
+  const parseIntClaim = (raw: string): number | null => {
+    const n = Number(raw.replace(/,/g, ""));
+    return Number.isInteger(n) && n >= 0 ? n : null;
+  };
+  const parseNumClaim = (raw: string): number | null => {
+    const n = Number(raw.replace(/,/g, ""));
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+  const extractFractionCounts = (text: string): void => {
+    const fm = /\(\s*(\d+)\s*\/\s*(\d+)\s*\)|（\s*(\d+)\s*\/\s*(\d+)\s*）/.exec(
+      text,
+    );
+    if (fm) {
+      const num = parseIntClaim(fm[1] ?? fm[3]);
+      const den = parseIntClaim(fm[2] ?? fm[4]);
+      if (num !== null) positiveSegmentCountClaims.push(num);
+      if (den !== null) closedSegmentCountClaims.push(den);
+    }
+  };
   const DD_DATE_RANGE_RE =
     /\b((?:19|20)\d{2}-\d{2}-\d{2})\b\s*(?:至|到|~|～|—|–|->|→|\bto\b|-)\s*\b((?:19|20)\d{2}-\d{2}-\d{2})\b/gi;
   let inDrawdownSection: "strategy" | "benchmark" | null = null;
@@ -979,6 +1304,7 @@ export function auditReportTraceability(
               const m = PCT_CAPTURE_RE.exec(cells[stratColIdx]);
               if (m)
                 pushClaim("positiveSegmentRatio", parsePctClaim(`${m[1]}%`));
+              extractFractionCounts(cells[stratColIdx]);
               handledComparisonRow = true;
             }
           } else if (
@@ -1184,6 +1510,78 @@ export function auditReportTraceability(
           )
         ) {
           pushClaim("positiveSegmentRatio", parsePctClaim(`${firstPct[1]}%`));
+          extractFractionCounts(valueCells);
+        } else if (
+          /(?:完整(?:交易)?持有段|已平仓持有段|完整交易段|closed\s+(?:holding[-\s]?)?segments?)/i.test(
+            label,
+          ) &&
+          !/(?:占比|比例|胜率|ratio|rate)/i.test(label)
+        ) {
+          const im = /\b(\d+(?:,\d{3})*)\b/.exec(valueCells);
+          if (im) {
+            const v = parseIntClaim(im[1]);
+            if (v !== null) closedSegmentCountClaims.push(v);
+          }
+        } else if (
+          /(?:总信号(?:数|次数)?|累计信号(?:数|次数)?|total\s+signals?)/i.test(
+            label,
+          )
+        ) {
+          const im = /\b(\d+(?:,\d{3})*)\b/.exec(valueCells);
+          if (im) {
+            const v = parseIntClaim(im[1]);
+            if (v !== null) totalSignalsClaims.push(v);
+          }
+          const bm = /(?:买入|buy)\s*(\d+(?:,\d{3})*)/i.exec(valueCells);
+          if (bm) {
+            const v = parseIntClaim(bm[1]);
+            if (v !== null) buySignalsClaims.push(v);
+          }
+          const sm = /(?:卖出|sell)\s*(\d+(?:,\d{3})*)/i.exec(valueCells);
+          if (sm) {
+            const v = parseIntClaim(sm[1]);
+            if (v !== null) sellSignalsClaims.push(v);
+          }
+        } else if (/(?:买入信号(?:数|次数)?|buy\s+signals?)/i.test(label)) {
+          const im = /\b(\d+(?:,\d{3})*)\b/.exec(valueCells);
+          if (im) {
+            const v = parseIntClaim(im[1]);
+            if (v !== null) buySignalsClaims.push(v);
+          }
+        } else if (/(?:卖出信号(?:数|次数)?|sell\s+signals?)/i.test(label)) {
+          const im = /\b(\d+(?:,\d{3})*)\b/.exec(valueCells);
+          if (im) {
+            const v = parseIntClaim(im[1]);
+            if (v !== null) sellSignalsClaims.push(v);
+          }
+        } else if (
+          /(?:总成交(?:次数|笔数|数)?|累计成交(?:次数|笔数)?|模拟成交(?:次数|笔数)?|total\s+(?:trades?|fills?))/i.test(
+            label,
+          )
+        ) {
+          const im = /\b(\d+(?:,\d{3})*)\b/.exec(valueCells);
+          if (im) {
+            const v = parseIntClaim(im[1]);
+            if (v !== null) totalTradesClaims.push(v);
+          }
+        } else if (
+          /(?:平均持有(?:天数|时长|周期|日数)|avg\.?\s+holding\s+days?|average\s+holding\s+(?:days?|period))/i.test(
+            label,
+          )
+        ) {
+          const nm = /\b(\d+(?:\.\d+)?)\b/.exec(valueCells);
+          if (nm) {
+            const v = parseNumClaim(nm[1]);
+            if (v !== null) avgHoldingDaysClaims.push(v);
+          }
+        } else if (
+          firstPct &&
+          /(?:(?:平均)?(?:仓位暴露率|持仓暴露率|仓位占比|持仓时间占比|市场暴露率)|exposure\s+ratio)/i.test(
+            label,
+          )
+        ) {
+          const c = parsePctClaim(`${firstPct[1]}%`);
+          if (c) exposureRatioClaims.push(c);
         } else if (
           /(?:最大回撤峰谷|回撤峰谷|最大回撤区间|回撤区间|回撤起止|drawdown\s*(?:window|period|peak.*trough))/i.test(
             label,
@@ -1419,11 +1817,94 @@ export function auditReportTraceability(
           }
         }
 
-        // Positive Holding-Segment Ratio
+        // Positive Holding-Segment Ratio (and optional "(pos/closed)" fraction)
         const posRatioRe =
           /(?:(?:完整)?(?:持有段)?(?:上涨段占比|正收益(?:持有)?段占比|盈利(?:持有)?段占比|胜率)|\bpositive\s+(?:holding[-\s]?)?segment\s+ratio\b|\bwinning\s+segment\s+ratio\b|\bwin\s*rate\b)\s*(?:为|是|达|达到|约|约为|:|：|=|\bis\b|\bwas\b|\bof\b|\bat\b)?\s*([+−-]?\s*\d+(?:\.\d+)?)\s*%/gi;
         for (const m of clause.matchAll(posRatioRe)) {
           pushClaim("positiveSegmentRatio", parsePctClaim(`${m[1]}%`));
+          const tail = clause.slice(
+            (m.index ?? 0) + m[0].length,
+            (m.index ?? 0) + m[0].length + 24,
+          );
+          extractFractionCounts(tail);
+        }
+
+        // Activity & Ledger Summary Statistics (scoped outside annual/segment clauses)
+        if (!isAnnualClause && !isSegmentClause) {
+          const closedSegRe =
+            /(?:完整(?:交易)?持有段(?:数|数量)?|已平仓持有段(?:数|数量)?|完整交易段(?:数|数量)?|\bclosed\s+(?:holding[-\s]?)?segments?(?:\s+count)?\b)(?!\s*(?:占比|比例|胜率|ratio|rate))\s*(?:为|是|共|共计|达|有|:|：|=|\bis\b|\bof\b)?\s*(\d+(?:,\d{3})*)(?!\s*%)/gi;
+          for (const m of clause.matchAll(closedSegRe)) {
+            const v = parseIntClaim(m[1]);
+            if (v !== null) closedSegmentCountClaims.push(v);
+          }
+
+          const totalSigRe =
+            /(?:总信号(?:数|次数|数量)?|累计信号(?:数|次数|数量)?|共产生信号|\btotal\s+signals?\b)\s*(?:为|是|共|共计|达|有|:|：|=|\bis\b|\bof\b)?\s*(\d+(?:,\d{3})*)(?!\s*%)/gi;
+          for (const m of clause.matchAll(totalSigRe)) {
+            const v = parseIntClaim(m[1]);
+            if (v !== null) totalSignalsClaims.push(v);
+          }
+
+          const buySigExplicitRe =
+            /(?:买入信号(?:数|次数|数量)?|\bbuy\s+signals?\b)\s*(?:为|是|共|共计|达|有|:|：|=|\bis\b|\bof\b)?\s*(\d+(?:,\d{3})*)(?!\s*%)/gi;
+          for (const m of clause.matchAll(buySigExplicitRe)) {
+            const v = parseIntClaim(m[1]);
+            if (v !== null) buySignalsClaims.push(v);
+          }
+
+          const sellSigExplicitRe =
+            /(?:卖出信号(?:数|次数|数量)?|\bsell\s+signals?\b)\s*(?:为|是|共|共计|达|有|:|：|=|\bis\b|\bof\b)?\s*(\d+(?:,\d{3})*)(?!\s*%)/gi;
+          for (const m of clause.matchAll(sellSigExplicitRe)) {
+            const v = parseIntClaim(m[1]);
+            if (v !== null) sellSignalsClaims.push(v);
+          }
+
+          if (
+            /(?:总信号|累计信号|信号数|信号统计|\bsignals?\b)/i.test(
+              sentence,
+            ) &&
+            !/\bS-\d{2,}\b/.test(sentence)
+          ) {
+            for (const m of clause.matchAll(
+              /(?:买入|buy)\s*(?:信号)?\s*(?:为|是|:|：|=)?\s*(\d+(?:,\d{3})*)\s*(?:次|个|条|笔|signals?)?/gi,
+            )) {
+              const v = parseIntClaim(m[1]);
+              if (v !== null) buySignalsClaims.push(v);
+            }
+            for (const m of clause.matchAll(
+              /(?:卖出|sell)\s*(?:信号)?\s*(?:为|是|:|：|=)?\s*(\d+(?:,\d{3})*)\s*(?:次|个|条|笔|signals?)?/gi,
+            )) {
+              const v = parseIntClaim(m[1]);
+              if (v !== null) sellSignalsClaims.push(v);
+            }
+          }
+
+          const totalTradesRe =
+            /(?:总成交(?:次数|笔数|数)?|累计成交(?:次数|笔数|数)?|模拟成交(?:次数|笔数|数)?|\btotal\s+(?:trades?|fills?)\b)\s*(?:为|是|共|共计|达|有|:|：|=|\bis\b|\bof\b)?\s*(\d+(?:,\d{3})*)(?!\s*%)/gi;
+          for (const m of clause.matchAll(totalTradesRe)) {
+            const v = parseIntClaim(m[1]);
+            if (v !== null) totalTradesClaims.push(v);
+          }
+          const totalTradesPrefixRe =
+            /(?:所有|共|共计|累计)\s*(\d+(?:,\d{3})*)\s*(?:次|笔)\s*(?:模拟)?(?:成交|交易|fills?|trades?)/gi;
+          for (const m of clause.matchAll(totalTradesPrefixRe)) {
+            const v = parseIntClaim(m[1]);
+            if (v !== null) totalTradesClaims.push(v);
+          }
+
+          const avgHoldRe =
+            /(?:平均持有(?:天数|时长|周期|日数)|\bavg\.?\s+holding\s+days?\b|\baverage\s+holding\s+(?:days?|period)\b)\s*(?:为|是|约|约为|达|:|：|=|\bis\b|\bof\b)?\s*(\d+(?:\.\d+)?)(?!\s*%)/gi;
+          for (const m of clause.matchAll(avgHoldRe)) {
+            const v = parseNumClaim(m[1]);
+            if (v !== null) avgHoldingDaysClaims.push(v);
+          }
+
+          const exposureRe =
+            /(?:(?:平均)?(?:仓位暴露率|持仓暴露率|仓位占比|持仓时间占比|市场暴露率)|\bexposure\s+ratio\b)\s*(?:为|是|约|约为|达|:|：|=|\bis\b|\bof\b)?\s*([+−-]?\s*\d+(?:\.\d+)?)\s*%/gi;
+          for (const m of clause.matchAll(exposureRe)) {
+            const c = parsePctClaim(`${m[1]}%`);
+            if (c) exposureRatioClaims.push(c);
+          }
         }
 
         // Drawdown event peak -> trough date range attached to Max Drawdown in prose
@@ -1719,6 +2200,111 @@ export function auditReportTraceability(
         "Benchmark Max Drawdown",
         bt.benchmark.maxDrawdown,
         metricClaims.benchmarkMaxDrawdown,
+      ),
+    );
+  }
+
+  const evalIntegerMetric = (
+    label: string,
+    expectedVal: number,
+    claims: number[],
+  ): TraceabilityMetricCheck => {
+    const wrong = claims.find((v) => v !== expectedVal);
+    if (wrong !== undefined) {
+      return {
+        label,
+        expected: String(expectedVal),
+        foundInReport: false,
+        claimed: String(wrong),
+        mismatchDetail: `待复核: ${label} claimed ${wrong}, ledger is ${expectedVal}`,
+      };
+    }
+    return {
+      label,
+      expected: String(expectedVal),
+      foundInReport: true,
+      claimed: String(claims[0]),
+    };
+  };
+
+  if (closedSegmentCountClaims.length > 0) {
+    metricChecks.push(
+      evalIntegerMetric(
+        "Closed Holding Segments",
+        bt.extra.closedSegmentCount,
+        closedSegmentCountClaims,
+      ),
+    );
+  }
+  if (positiveSegmentCountClaims.length > 0) {
+    metricChecks.push(
+      evalIntegerMetric(
+        "Positive Holding Segments",
+        bt.extra.positiveSegmentCount,
+        positiveSegmentCountClaims,
+      ),
+    );
+  }
+  if (totalSignalsClaims.length > 0) {
+    metricChecks.push(
+      evalIntegerMetric(
+        "Total Signals",
+        bt.extra.totalSignals,
+        totalSignalsClaims,
+      ),
+    );
+  }
+  if (buySignalsClaims.length > 0) {
+    metricChecks.push(
+      evalIntegerMetric("Buy Signals", bt.extra.buySignals, buySignalsClaims),
+    );
+  }
+  if (sellSignalsClaims.length > 0) {
+    metricChecks.push(
+      evalIntegerMetric(
+        "Sell Signals",
+        bt.extra.sellSignals,
+        sellSignalsClaims,
+      ),
+    );
+  }
+  if (totalTradesClaims.length > 0) {
+    metricChecks.push(
+      evalIntegerMetric(
+        "Total Trades",
+        bt.extra.totalTrades,
+        totalTradesClaims,
+      ),
+    );
+  }
+  if (avgHoldingDaysClaims.length > 0) {
+    const expectedDays = bt.extra.avgHoldingDays;
+    const wrongDays = avgHoldingDaysClaims.find(
+      (v) => Math.abs(v - expectedDays) > 0.15,
+    );
+    metricChecks.push(
+      wrongDays !== undefined
+        ? {
+            label: "Average Holding Days",
+            expected: `${expectedDays.toFixed(2)}d`,
+            foundInReport: false,
+            claimed: `${wrongDays}d`,
+            mismatchDetail: `待复核: Average Holding Days claimed ${wrongDays}, ledger is ${expectedDays.toFixed(2)}`,
+          }
+        : {
+            label: "Average Holding Days",
+            expected: `${expectedDays.toFixed(2)}d`,
+            foundInReport: true,
+            claimed: `${avgHoldingDaysClaims[0]}d`,
+          },
+    );
+  }
+  if (exposureRatioClaims.length > 0) {
+    metricChecks.push(
+      evalRatioMetric(
+        "Exposure Ratio",
+        bt.extra.exposureRatio,
+        exposureRatioClaims,
       ),
     );
   }

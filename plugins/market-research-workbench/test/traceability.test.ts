@@ -575,4 +575,100 @@ describe("Report traceability auditor & Agent JSON extraction", () => {
       expect(peakMetric?.mismatchDetail).toContain("待复核");
     }
   });
+
+  it("verifies cited signal (S-NNN) date & direction and ledger activity statistics (closed segments, signals, trades, avg holding days, exposure)", async () => {
+    const bt = await buildBacktest();
+
+    const cleanReport = [
+      "# 量化投研复盘报告：中证全指 (000985.CSI)",
+      "* **前瞻偏差审计**：经核实，所有 72 次模拟成交均严格发生在信号确认后的 T+1 日。",
+      "| 指标 | 策略 | 基准 |",
+      "|---|---|---|",
+      "| 累计收益率 | -8.14% | +88.44% |",
+      "| 最大回撤 | -59.82% | -57.85% |",
+      "| 最大回撤峰谷 | 2015-06-12 -> 2025-04-07 | 2015-06-12 -> 2018-10-18 |",
+      "| 上涨段占比 | 33.3% (12/36) | N/A |",
+      "",
+      "### 交易活跃度统计",
+      "* **总信号数**：72 次（买入 36 次，卖出 36 次）",
+      "* **完整持有段**：36 段",
+      "* **平均持有天数**：51.89 天",
+      "* **平均仓位暴露率**：51.9%",
+      "",
+      "首个信号 S-001 于 2012-02-22 发出买入信号。",
+    ].join("\n");
+
+    const ok = auditReportTraceability(cleanReport, bt);
+    expect(ok.passed).toBe(true);
+    expect(ok.scorePct).toBe(100);
+    expect(ok.citations.find((c) => c.token === "S-001")?.verified).toBe(true);
+
+    // 1. Falsify S-001 date (2013-05-22) and direction (卖出) — exact maintainer repro
+    const badSig = auditReportTraceability(
+      cleanReport.replace(
+        "首个信号 S-001 于 2012-02-22 发出买入信号。",
+        "S-001 于 2013-05-22 发出卖出信号。",
+      ),
+      bt,
+    );
+    expect(badSig.passed).toBe(false);
+    expect(badSig.scorePct).toBeLessThan(100);
+    const s1Cite = badSig.citations.find((c) => c.token === "S-001");
+    expect(s1Cite?.verified).toBe(false);
+    expect(s1Cite?.detail).toContain("待复核");
+    expect(s1Cite?.detail).toContain("SELL");
+    expect(s1Cite?.detail).toContain("2013-05-22");
+
+    // 2. Falsify closed holding segments 36 -> 999 — exact maintainer repro
+    const badClosedSegs = auditReportTraceability(
+      cleanReport.replace("**完整持有段**：36 段", "**完整持有段**：999 段"),
+      bt,
+    );
+    expect(badClosedSegs.passed).toBe(false);
+    expect(badClosedSegs.scorePct).toBeLessThan(100);
+    const closedCheck = badClosedSegs.metricChecks.find(
+      (m) => m.label === "Closed Holding Segments",
+    );
+    expect(closedCheck?.foundInReport).toBe(false);
+    expect(closedCheck?.mismatchDetail).toContain("999");
+
+    // 3. Falsify total signals / buy signals / trades / avg holding days / exposure
+    for (const [label, fromStr, toStr, expectedLabel] of [
+      [
+        "totalSignals",
+        "总信号数**：72 次",
+        "总信号数**：999 次",
+        "Total Signals",
+      ],
+      ["buySignals", "买入 36 次", "买入 99 次", "Buy Signals"],
+      [
+        "totalTrades",
+        "所有 72 次模拟成交",
+        "所有 120 次模拟成交",
+        "Total Trades",
+      ],
+      [
+        "avgHold",
+        "平均持有天数**：51.89 天",
+        "平均持有天数**：99.00 天",
+        "Average Holding Days",
+      ],
+      [
+        "exposure",
+        "平均仓位暴露率**：51.9%",
+        "平均仓位暴露率**：88.0%",
+        "Exposure Ratio",
+      ],
+    ] as const) {
+      const a = auditReportTraceability(
+        cleanReport.replace(fromStr, toStr),
+        bt,
+      );
+      expect(a.passed, `expected ${label} mutation to fail`).toBe(false);
+      expect(a.scorePct).toBeLessThan(100);
+      const mc = a.metricChecks.find((m) => m.label === expectedLabel);
+      expect(mc?.foundInReport).toBe(false);
+      expect(mc?.mismatchDetail).toContain("待复核");
+    }
+  });
 });

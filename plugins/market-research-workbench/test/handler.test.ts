@@ -380,4 +380,127 @@ describe("Market Research Workbench HTTP handler", () => {
       )?.foundInReport,
     ).toBe(false);
   });
+
+  it("flags falsified S-001 date/side and closed-segment count 999 via /agent/report, and separates current vs historical reports by backtestId", async () => {
+    const goodReport = [
+      "# 中证全指 20/60 SMA 策略复盘",
+      "| 指标 | 策略 | 基准 |",
+      "|---|---|---|",
+      "| 累计收益率 | -8.14% | +88.44% |",
+      "| 最大回撤 | -59.82% | -57.85% |",
+      "| 最大回撤峰谷 | 2015-06-12 -> 2025-04-07 | 2015-06-12 -> 2018-10-18 |",
+      "| 上涨段占比 | 33.3% (12/36) | N/A |",
+      "* **完整持有段**：36 段",
+      "* S-001 于 2012-02-22 发出买入信号。",
+    ].join("\n");
+
+    let nextReply: string | Error = goodReport;
+    const dir = await mkdtemp(path.join(tmpdir(), "mr-wb-btid-"));
+    tempDirs.push(dir);
+    const host = createMockHost(dir, () => {
+      if (nextReply instanceof Error) throw nextReply;
+      return nextReply;
+    });
+    const handler = createWorkbenchHandler(host);
+
+    // 1. Run DSH Ch10 preset (T+1 Close) and verify bad S-001 & bad closed segments fail via /agent/report
+    const presetRes = await handler.handle(
+      req("POST", "/presets/dsh-ch10", {}),
+    );
+    expect(presetRes.status).toBe(200);
+    const btCloseId = (presetRes.body as { backtest: { id: string } }).backtest
+      .id;
+
+    nextReply = `${goodReport}\nS-001 于 2013-05-22 发出卖出信号。`;
+    const badSigRes = await handler.handle(
+      req("POST", "/agent/report", { language: "zh" }),
+    );
+    expect(badSigRes.status).toBe(200);
+    const badSigAudit = (badSigRes.body as { report: { traceability: any } })
+      .report.traceability;
+    expect(badSigAudit.passed).toBe(false);
+    expect(badSigAudit.scorePct).toBeLessThan(100);
+    expect(
+      badSigAudit.citations.find((c: { token: string }) => c.token === "S-001")
+        ?.verified,
+    ).toBe(false);
+
+    nextReply = goodReport.replace(
+      "**完整持有段**：36 段",
+      "**完整持有段**：999 段",
+    );
+    const badSegRes = await handler.handle(
+      req("POST", "/agent/report", { language: "zh" }),
+    );
+    expect(badSegRes.status).toBe(200);
+    const badSegAudit = (badSegRes.body as { report: { traceability: any } })
+      .report.traceability;
+    expect(badSegAudit.passed).toBe(false);
+    expect(badSegAudit.scorePct).toBeLessThan(100);
+
+    // 2. Generate a valid report for T+1 Close -> currentReport is populated & exportable
+    nextReply = goodReport;
+    const okRepRes = await handler.handle(
+      req("POST", "/agent/report", { language: "zh" }),
+    );
+    expect(okRepRes.status).toBe(200);
+    const okRep = okRepRes.body as {
+      report: {
+        id: string;
+        backtestId: string;
+        traceability: { passed: boolean };
+      };
+      currentReport: { id: string; backtestId: string } | null;
+    };
+    expect(okRep.report.backtestId).toBe(btCloseId);
+    expect(okRep.report.traceability.passed).toBe(true);
+    expect(okRep.currentReport?.id).toBe(okRep.report.id);
+
+    // 3. Switch executionTiming to T+1 Open and re-run backtest -> old report MUST NOT be currentReport
+    const openBtRes = await handler.handle(
+      req("POST", "/backtest/run", {
+        config: { executionTiming: "t1_open" },
+      }),
+    );
+    expect(openBtRes.status).toBe(200);
+    const openBody = openBtRes.body as {
+      backtest: { id: string };
+      currentReport: unknown;
+      reports: Array<{ id: string; backtestId: string }>;
+    };
+    expect(openBody.backtest.id).not.toBe(btCloseId);
+    expect(openBody.currentReport).toBeNull();
+    expect(openBody.reports.length).toBeGreaterThanOrEqual(1);
+
+    // GET /state must also report currentReport === null
+    const stRes = await handler.handle(req("GET", "/state"));
+    expect(stRes.status).toBe(200);
+    expect((stRes.body as { currentReport: unknown }).currentReport).toBeNull();
+
+    // GET /export/report without ?id= must return 404 (not export stale T+1 Close report)
+    const expCurRes = await handler.handle(
+      req("GET", "/export/report?format=md"),
+    );
+    expect(expCurRes.status).toBe(404);
+
+    // Explicit ?id=<historicalId> still allows exporting historical report on demand
+    const expHistRes = await handler.handle(
+      req(
+        "GET",
+        `/export/report?format=md&id=${encodeURIComponent(okRep.report.id)}`,
+      ),
+    );
+    expect(expHistRes.status).toBe(200);
+
+    // 4. Failed /agent/report for T+1 Open must return error and keep currentReport === null
+    nextReply = new Error("Simulated model failure");
+    const failRepRes = await handler.handle(
+      req("POST", "/agent/report", { language: "zh" }),
+    );
+    expect(failRepRes.status).toBeGreaterThanOrEqual(400);
+    const stAfterFail = await handler.handle(req("GET", "/state"));
+    expect(
+      (stAfterFail.body as { currentReport: unknown }).currentReport,
+    ).toBeNull();
+  });
 });

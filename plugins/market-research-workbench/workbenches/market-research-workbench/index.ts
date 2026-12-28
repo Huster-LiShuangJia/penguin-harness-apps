@@ -276,6 +276,14 @@ export function createWorkbenchHandler(
     lastBacktestCache = bt;
   }
 
+  function findCurrentReport(
+    state: PersistedState,
+    backtestId: string | null,
+  ): ResearchReportRecord | null {
+    if (!backtestId) return null;
+    return state.reports.find((r) => r.backtestId === backtestId) ?? null;
+  }
+
   async function loadLastBacktest(
     state: PersistedState,
   ): Promise<BacktestResult | null> {
@@ -402,6 +410,7 @@ export function createWorkbenchHandler(
             config: state.config,
             backtest: lastBacktest,
             reports: state.reports,
+            currentReport: findCurrentReport(state, lastBacktest?.id ?? null),
           });
         }
 
@@ -416,6 +425,7 @@ export function createWorkbenchHandler(
               config: state.config,
               backtest,
               reports: state.reports,
+              currentReport: findCurrentReport(state, backtest.id),
             });
           });
         }
@@ -535,6 +545,8 @@ export function createWorkbenchHandler(
               datasets: state.datasets,
               config: state.config,
               backtest,
+              reports: state.reports,
+              currentReport: findCurrentReport(state, backtest?.id ?? null),
               audit: parsed.audit,
             });
           });
@@ -568,6 +580,8 @@ export function createWorkbenchHandler(
               activeDataset: meta,
               config: state.config,
               backtest,
+              reports: state.reports,
+              currentReport: findCurrentReport(state, backtest?.id ?? null),
             });
           });
         }
@@ -599,7 +613,12 @@ export function createWorkbenchHandler(
             state.lastBacktestId = backtest.id;
             await saveBacktest(backtest);
             await saveState(state);
-            return jsonResponse({ config: nextConfig, backtest });
+            return jsonResponse({
+              config: nextConfig,
+              backtest,
+              reports: state.reports,
+              currentReport: findCurrentReport(state, backtest.id),
+            });
           });
         }
 
@@ -655,7 +674,16 @@ export function createWorkbenchHandler(
               }
             }
             await saveState(nextState);
-            return jsonResponse({ parsed, config: parsed.config, backtest });
+            return jsonResponse({
+              parsed,
+              config: parsed.config,
+              backtest,
+              reports: nextState.reports,
+              currentReport: findCurrentReport(
+                nextState,
+                backtest?.id ?? nextState.lastBacktestId,
+              ),
+            });
           });
         }
 
@@ -683,7 +711,11 @@ export function createWorkbenchHandler(
               MAX_REPORTS_KEPT,
             );
             await saveState(latest);
-            return jsonResponse({ report, reports: latest.reports });
+            return jsonResponse({
+              report,
+              reports: latest.reports,
+              currentReport: findCurrentReport(latest, latest.lastBacktestId),
+            });
           });
         }
 
@@ -711,9 +743,14 @@ export function createWorkbenchHandler(
           const reportId = query.id;
           const report = reportId
             ? state.reports.find((r) => r.id === reportId)
-            : state.reports[0];
+            : findCurrentReport(state, state.lastBacktestId);
           if (!report)
-            return errorResponse("No generated report available.", 404);
+            return errorResponse(
+              reportId
+                ? "Requested report was not found."
+                : "No generated report available for the current backtest.",
+              404,
+            );
           const format = query.format || "md";
           const safeSym = report.symbol.replace(/[^a-zA-Z0-9._-]/g, "_");
           if (format === "json") {

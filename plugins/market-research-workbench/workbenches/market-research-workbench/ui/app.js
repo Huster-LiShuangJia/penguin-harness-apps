@@ -24,6 +24,7 @@ const state = {
   backtest: null,
   reports: [],
   activeReportId: null,
+  reportError: "",
   nlPrompt: "",
   lastParse: null,
   busy: false,
@@ -179,6 +180,14 @@ function setBusy(busy, text = "") {
   render();
 }
 
+function syncActiveReportForBacktest(bt, reports = state.reports) {
+  state.reportError = "";
+  const matched = bt
+    ? (reports || []).find((r) => r.backtestId === bt.id) || null
+    : null;
+  state.activeReportId = matched ? matched.id : null;
+}
+
 async function loadInitialState() {
   try {
     const data = await apiFetch("/api/state");
@@ -187,7 +196,7 @@ async function loadInitialState() {
     if (data.config) state.config = { ...state.config, ...data.config };
     state.backtest = data.backtest || null;
     state.reports = data.reports || [];
-    state.activeReportId = state.reports[0]?.id || null;
+    syncActiveReportForBacktest(state.backtest, state.reports);
   } catch (err) {
     state.error = err.message;
   }
@@ -213,6 +222,7 @@ async function runDshPreset() {
     state.config = data.config;
     state.backtest = data.backtest;
     state.reports = data.reports || state.reports;
+    syncActiveReportForBacktest(state.backtest, state.reports);
     state.notice =
       state.lang === "zh"
         ? `已加载中证全指（000985.CSI，${data.dataset.rowCount} 根完整日线，截止 ${data.dataset.cutoffDate}）并完成 20/60 SMA 无未来函数回测。`
@@ -240,6 +250,8 @@ async function runCurrentBacktest() {
     });
     state.config = data.config;
     state.backtest = data.backtest;
+    if (data.reports) state.reports = data.reports;
+    syncActiveReportForBacktest(state.backtest, state.reports);
   } catch (err) {
     state.error = err.message;
   } finally {
@@ -261,6 +273,8 @@ async function selectDataset(datasetId) {
     state.activeDataset = data.activeDataset;
     state.config = data.config;
     state.backtest = data.backtest;
+    if (data.reports) state.reports = data.reports;
+    syncActiveReportForBacktest(state.backtest, state.reports);
   } catch (err) {
     state.error = err.message;
   } finally {
@@ -296,7 +310,11 @@ async function parseNlStrategy() {
     });
     state.lastParse = data.parsed;
     state.config = data.config;
-    if (data.backtest) state.backtest = data.backtest;
+    if (data.reports) state.reports = data.reports;
+    if (data.backtest) {
+      state.backtest = data.backtest;
+      syncActiveReportForBacktest(state.backtest, state.reports);
+    }
     state.notice = data.parsed.explanation;
   } catch (err) {
     state.error = err.message;
@@ -308,6 +326,7 @@ async function parseNlStrategy() {
 async function generateAiReport() {
   state.error = "";
   state.notice = "";
+  state.reportError = "";
   setBusy(
     true,
     state.lang === "zh"
@@ -321,10 +340,14 @@ async function generateAiReport() {
     });
     state.reports = data.reports || [data.report];
     state.activeReportId = data.report.id;
+    state.reportError = "";
     state.tab = "report";
     state.notice = data.report.traceability.summary;
   } catch (err) {
     state.error = err.message;
+    state.reportError = err.message;
+    state.activeReportId = null;
+    state.tab = "report";
   } finally {
     setBusy(false);
   }
@@ -363,6 +386,8 @@ async function submitImportCsv() {
     state.datasets = data.datasets || state.datasets;
     state.config = data.config;
     state.backtest = data.backtest;
+    if (data.reports) state.reports = data.reports;
+    syncActiveReportForBacktest(state.backtest, state.reports);
     state.showImportModal = false;
     state.notice = data.audit.summary;
     state.tab =
@@ -998,10 +1023,16 @@ function renderLedgerTab(bt) {
 
 function renderReportTab(bt) {
   const zh = state.lang === "zh";
-  const activeReport =
-    state.reports.find((r) => r.id === state.activeReportId) ||
-    state.reports[0] ||
-    null;
+  const activeReport = state.activeReportId
+    ? state.reports.find((r) => r.id === state.activeReportId) || null
+    : null;
+  const isCurrentReport = Boolean(
+    activeReport && bt && activeReport.backtestId === bt.id,
+  );
+  const currentReportsCount = bt
+    ? state.reports.filter((r) => r.backtestId === bt.id).length
+    : 0;
+  const historyReportsCount = state.reports.length - currentReportsCount;
 
   return `
     <div class="mr-card">
@@ -1009,13 +1040,25 @@ function renderReportTab(bt) {
         <div>
           <strong>${zh ? "AI 可溯源投研复盘报告" : "Traceable AI Research Review Report"}</strong>
           ${
-            state.reports.length > 1
+            state.reports.length > 0
               ? `<select id="sel-report" class="mr-select" style="width:auto;display:inline-block;margin-left:8px;">
+                  ${
+                    !activeReport
+                      ? `<option value="" selected>${zh ? "— 当前回测尚未生成报告（可切换查看历史） —" : "— No report for current backtest (select history) —"}</option>`
+                      : ""
+                  }
                   ${state.reports
-                    .map(
-                      (r) =>
-                        `<option value="${esc(r.id)}" ${activeReport && r.id === activeReport.id ? "selected" : ""}>${esc(r.generatedAt.slice(0, 19).replace("T", " "))} · ${esc(r.symbol)}</option>`,
-                    )
+                    .map((r) => {
+                      const isCur = Boolean(bt && r.backtestId === bt.id);
+                      const tag = isCur
+                        ? zh
+                          ? "[当前回测]"
+                          : "[Current]"
+                        : zh
+                          ? "[历史回测]"
+                          : "[Historical]";
+                      return `<option value="${esc(r.id)}" ${activeReport && r.id === activeReport.id ? "selected" : ""}>${tag} ${esc(r.generatedAt.slice(0, 19).replace("T", " "))} · ${esc(r.symbol)}</option>`;
+                    })
                     .join("")}
                 </select>`
               : ""
@@ -1033,18 +1076,62 @@ function renderReportTab(bt) {
       </div>
 
       ${
+        state.reportError
+          ? `<div class="mr-side-card" style="margin-bottom:12px;border-color:var(--bad,#c0392b);">
+              <div class="mr-section-title">
+                <span>${zh ? "本次报告生成失败" : "Report Generation Failed"}</span>
+                <span class="mr-badge mr-badge-warn">${zh ? "✗ 未生成当前回测报告" : "✗ GENERATION FAILED"}</span>
+              </div>
+              <div style="font-size:12px;color:var(--bad,#c0392b);">${esc(state.reportError)}</div>
+              <div style="font-size:12px;color:var(--ink-muted);margin-top:4px;">${zh ? "旧回测或历史报告不会计为本次校验通过；请排查错误后重新生成。" : "Previous/historical reports are never shown as verified for this failed run."}</div>
+            </div>`
+          : ""
+      }
+
+      ${
         !activeReport
           ? `<div class="mr-empty">
-              <h2>${zh ? "尚未生成 AI 投研复盘报告" : "No AI Research Report Generated Yet"}</h2>
-              <p>${zh ? "点击上方按钮，PenguinHarness Agent 将严格依据当前回测账本（区间行情、信号与持有段、最差三段与最大回撤）撰写复盘报告，并由系统逐条核验所有引用的日期、成交编号与指标。" : "Click above to invoke the PenguinHarness Agent to synthesize a structured research review strictly grounded in the backtest ledger, followed by automated citation & date verification."}</p>
+              <h2>${zh ? "当前回测尚未生成 AI 投研复盘报告" : "No AI Research Report for Current Backtest"}</h2>
+              <p>${
+                historyReportsCount > 0
+                  ? zh
+                    ? `当前回测（${esc(bt?.id || "-")}）尚无对应报告；已有 ${historyReportsCount} 份历史回测报告，可在上方下拉框显式切换查看（仅作历史参考，不代表当前回测校验通过）。`
+                    : `No report has been generated for the current backtest (${esc(bt?.id || "-")}). ${historyReportsCount} historical report(s) are available in the selector above for reference only.`
+                  : zh
+                    ? "点击上方按钮，PenguinHarness Agent 将严格依据当前回测账本（区间行情、信号与持有段、最差三段与最大回撤）撰写复盘报告，并由系统逐条核验所有引用的日期、成交编号与指标。"
+                    : "Click above to invoke the PenguinHarness Agent to synthesize a structured research review strictly grounded in the backtest ledger, followed by automated citation & date verification."
+              }</p>
             </div>`
           : `
+            ${
+              !isCurrentReport
+                ? `<div class="mr-side-card" style="margin-bottom:12px;border-color:var(--warn,#d97706);">
+                    <div class="mr-section-title">
+                      <span>${zh ? "历史回测报告（非当前回测）" : "Historical Report (Not Current Backtest)"}</span>
+                      <span class="mr-badge mr-badge-warn">${zh ? "历史记录 · 非当前回测" : "HISTORICAL · STALE"}</span>
+                    </div>
+                    <div style="font-size:12px;color:var(--ink-muted);">
+                      ${
+                        zh
+                          ? `该报告绑定旧回测 ${esc(activeReport.backtestId)}，与当前回测 ${esc(bt?.id || "-")} 不一致，不能作为当前回测的「校验通过」结论；请点击「生成 AI 报告」为当前回测重新生成。`
+                          : `This report belongs to an earlier backtest (${esc(activeReport.backtestId)}) rather than the current backtest (${esc(bt?.id || "-")}) and does not validate the current run.`
+                      }
+                    </div>
+                  </div>`
+                : ""
+            }
             <div class="mr-side-card" style="margin-bottom:12px;">
               <div class="mr-section-title">
-                <span>${zh ? "自动账本溯源校验结果" : "Automated Ledger Traceability Audit"}</span>
-                <span class="mr-badge ${activeReport.traceability.passed ? "mr-badge-good" : "mr-badge-warn"}">
-                  ${activeReport.traceability.passed ? (zh ? "✓ 校验通过" : "✓ VERIFIED") : zh ? "⚠ 待复核" : "REVIEW NEEDED"} · ${activeReport.traceability.scorePct}%
-                </span>
+                <span>${zh ? (isCurrentReport ? "自动账本溯源校验结果（当前回测）" : "历史报告当时溯源校验记录") : isCurrentReport ? "Automated Ledger Traceability Audit (Current Backtest)" : "Historical Report Audit Snapshot"}</span>
+                ${
+                  isCurrentReport
+                    ? `<span class="mr-badge ${activeReport.traceability.passed ? "mr-badge-good" : "mr-badge-warn"}">
+                        ${activeReport.traceability.passed ? (zh ? "✓ 校验通过" : "✓ VERIFIED") : zh ? "⚠ 待复核" : "REVIEW NEEDED"} · ${activeReport.traceability.scorePct}%
+                      </span>`
+                    : `<span class="mr-badge mr-badge-warn">
+                        ${zh ? `历史报告（当时 ${activeReport.traceability.passed ? "通过" : "待复核"} · ${activeReport.traceability.scorePct}%）` : `HISTORICAL (was ${activeReport.traceability.passed ? "VERIFIED" : "REVIEW NEEDED"} · ${activeReport.traceability.scorePct}%)`}
+                      </span>`
+                }
               </div>
               <div style="font-size:12px;color:var(--ink-muted);">${esc(activeReport.traceability.summary)}</div>
               <div class="mr-citation-list">
@@ -1605,7 +1692,7 @@ function bindEvents(nlPresets) {
   on("btn-gen-report", "click", generateAiReport);
   on("btn-quick-report", "click", generateAiReport);
   on("sel-report", "change", (e) => {
-    state.activeReportId = e.target.value;
+    state.activeReportId = e.target.value || null;
     render();
   });
 
@@ -1630,10 +1717,9 @@ function bindEvents(nlPresets) {
   document.querySelectorAll("[data-cite]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const token = btn.getAttribute("data-cite");
-      const activeReport =
-        state.reports.find((r) => r.id === state.activeReportId) ||
-        state.reports[0] ||
-        null;
+      const activeReport = state.activeReportId
+        ? state.reports.find((r) => r.id === state.activeReportId) || null
+        : null;
       if (
         token &&
         /^[HT]-\d{2,}$/.test(token) &&
