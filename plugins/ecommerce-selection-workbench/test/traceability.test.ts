@@ -833,4 +833,44 @@ describe("traceability ledger & report citation auditor", () => {
     expect(badPriceTable.passed).toBe(false);
     expect(badPriceTable.scorePct).toBeLessThan(100);
   });
+
+  it("audits bullet list items immediately following a single-SKU prose paragraph (catches multiline promoPrice 9.99 & postUnitGP -99)", async () => {
+    const { dataset, analysis } = await loadFixture();
+    const risk = analysis.products.find(
+      (p) => p.productId === analysis.portfolio.highestRiskSkuId,
+    )!;
+    const runnerUp = analysis.products[1];
+
+    const headerLines = [
+      `组合加权毛利率为 ${(analysis.portfolio.weightedGrossMarginRate * 100).toFixed(2)}%。`,
+      `30 日总 GMV 为 ${analysis.portfolio.totalGmv30d.toFixed(2)}，总毛利 ${analysis.portfolio.totalGrossProfit30d.toFixed(2)}。`,
+      `高风险预警款为 ${risk.productId}（退货率 ${(risk.returnRate * 100).toFixed(1)}%），次选款 ${runnerUp.productId}（毛利率 ${(runnerUp.grossMarginRate * 100).toFixed(2)}%）。`,
+      "主推 SKU-105（原始第 6 行，评价 R-025）毛利率 68.07%，毛利保本增幅 +28.27%，保本销量 1,437 件。",
+    ];
+
+    // Accurate multiline bullets must pass at 100%
+    const okMultiline = [
+      ...headerLines,
+      "- 促销价 101.15 元",
+      "- 折后单位毛利 63.15 元",
+    ].join("\n");
+    const okAudit = auditReportTraceability(okMultiline, dataset, analysis);
+    expect(okAudit.passed).toBe(true);
+    expect(okAudit.scorePct).toBe(100);
+
+    // Falsified multiline bullets (immediate AND after blank line) must fail cleanly
+    for (const sep of ["\n", "\n\n"]) {
+      const badMultiline = [
+        headerLines.join("\n"),
+        ["- 促销价 9.99 元", "- 折后单位毛利 -99 元"].join("\n"),
+      ].join(sep);
+      const badAudit = auditReportTraceability(badMultiline, dataset, analysis);
+      expect(badAudit.passed).toBe(false);
+      expect(badAudit.scorePct).toBeLessThan(100);
+      const skuCite = badAudit.citations.find((c) => c.token === "SKU-105");
+      expect(skuCite?.verified).toBe(false);
+      expect(skuCite?.detail).toContain("Promo Price");
+      expect(skuCite?.detail).toContain("Post-Promo Unit GP");
+    }
+  });
 });

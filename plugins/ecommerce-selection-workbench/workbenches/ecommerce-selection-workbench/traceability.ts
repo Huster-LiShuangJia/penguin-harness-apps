@@ -455,8 +455,12 @@ function parseReportStatements(
     if (!inAppendix) mainBodyLines.push(line);
     if (!trimmed) {
       activeHeaders = null;
-      activeParentSku = null;
-      activeParentIndent = -1;
+      // Preserve a prose-introduced SKU across a single blank line so standard Markdown
+      // "主推 SKU-105...\n\n- 促销价 9.99 元" binds bullets to that SKU; clear nested-bullet parents.
+      if (activeParentIndent !== -2) {
+        activeParentSku = null;
+        activeParentIndent = -1;
+      }
       continue;
     }
 
@@ -511,29 +515,33 @@ function parseReportStatements(
       ),
     ];
     const lineSingleSku = lineSkus.length === 1 ? lineSkus[0] : null;
+    const isBulletLine = /^(?:[-*+•]|\d+\.)\s+/.test(trimmed);
+    const isPortfolioSummaryBullet =
+      isBulletLine &&
+      lineSkus.length === 0 &&
+      /^(?:[-*+•]|\d+\.)\s*(?:\*\*)?(?:组合|整体|盘口|全店|总结|结论|portfolio|overall|summary)/i.test(
+        trimmed,
+      );
     const isSubBullet =
       activeParentSku !== null &&
+      !isPortfolioSummaryBullet &&
       (indent > activeParentIndent ||
-        (activeParentIndent === -2 && /^(?:[-*]|\d+\.)\s+/.test(trimmed)));
+        (activeParentIndent === -2 && isBulletLine && lineSkus.length === 0));
 
     const inheritedSku = isSubBullet ? activeParentSku : activeHeadingSku;
 
-    // Track bold standalone SKU headers (e.g. "**1. SKU-101**") and parent bullets with a single SKU
-    if (
-      lineSingleSku &&
-      /^\*\*/.test(trimmed) &&
-      !/^(?:[-*]|\d+\.)\s+/.test(trimmed)
-    ) {
+    // Track single-SKU prose introductions (bold headers OR plain prose paragraphs such as
+    // "主推 SKU-105..." followed by "- 促销价 9.99 元") as well as single-SKU parent bullets.
+    if (lineSingleSku && !isBulletLine) {
       activeParentSku = lineSingleSku;
       activeParentIndent = -2; // followed by top-level bullets
-    } else if (
-      lineSingleSku &&
-      /^(?:[-*]|\d+\.)\s+/.test(trimmed) &&
-      !isSubBullet
-    ) {
+    } else if (lineSingleSku && isBulletLine && !isSubBullet) {
       activeParentSku = lineSingleSku;
       activeParentIndent = indent;
-    } else if (!isSubBullet && indent <= activeParentIndent) {
+    } else if (
+      isPortfolioSummaryBullet ||
+      (!isSubBullet && indent <= activeParentIndent)
+    ) {
       activeParentSku = null;
       activeParentIndent = -1;
     }
