@@ -503,4 +503,66 @@ describe("Market Research Workbench HTTP handler", () => {
       (stAfterFail.body as { currentReport: unknown }).currentReport,
     ).toBeNull();
   });
+
+  it("flags falsified H-005 holding days (999d) and falsified strategy final NAV / final equity via /agent/report", async () => {
+    const baseReport = [
+      "# 中证全指 20/60 SMA 策略复盘",
+      "| 指标 | 策略 | 基准 |",
+      "|---|---|---|",
+      "| 累计收益率 | -8.14% | +88.44% |",
+      "| 最大回撤 | -59.82% | -57.85% |",
+      "| 最大回撤峰谷 | 2015-06-12 -> 2025-04-07 | 2015-06-12 -> 2018-10-18 |",
+      "| 上涨段占比 | 33.3% (12/36) | N/A |",
+      "",
+      "**1. H-005 (亏损最大)**",
+      "* **交易编号**：买入 T-009 / 卖出 T-010",
+      "* **持有区间**：2013-05-22 至 2013-06-28",
+      "* **收益率**：**-14.67%**",
+      "* **归因分析**：持有仅 24 天。",
+    ].join("\n");
+
+    const runCase = async (replyText: string) => {
+      const dir = await mkdtemp(path.join(tmpdir(), "mr-wb-nav-hold-"));
+      tempDirs.push(dir);
+      const host = createMockHost(dir, () => replyText);
+      const handler = createWorkbenchHandler(host);
+      await handler.handle(req("POST", "/presets/dsh-ch10", {}));
+      const res = await handler.handle(
+        req("POST", "/agent/report", { language: "zh" }),
+      );
+      expect(res.status).toBe(200);
+      return (res.body as { report: { traceability: any } }).report
+        .traceability;
+    };
+
+    const ok = await runCase(baseReport);
+    expect(ok.passed).toBe(true);
+    expect(ok.scorePct).toBe(100);
+
+    const badHold = await runCase(
+      baseReport.replace("持有仅 24 天", "持有仅 999 天"),
+    );
+    expect(badHold.passed).toBe(false);
+    expect(badHold.scorePct).toBeLessThan(100);
+    expect(
+      badHold.citations.find((c: { token: string }) => c.token === "H-005")
+        ?.verified,
+    ).toBe(false);
+
+    const badNavEq = await runCase(
+      `${baseReport}\n策略期末净值 88.00，期末资金 8,800,000.00 元。`,
+    );
+    expect(badNavEq.passed).toBe(false);
+    expect(badNavEq.scorePct).toBeLessThan(100);
+    expect(
+      badNavEq.metricChecks.find(
+        (m: { label: string }) => m.label === "Strategy Final NAV",
+      )?.foundInReport,
+    ).toBe(false);
+    expect(
+      badNavEq.metricChecks.find(
+        (m: { label: string }) => m.label === "Strategy Final Equity",
+      )?.foundInReport,
+    ).toBe(false);
+  });
 });

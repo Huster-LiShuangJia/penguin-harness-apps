@@ -1154,6 +1154,10 @@ export function auditReportTraceability(
   const totalTradesClaims: number[] = [];
   const avgHoldingDaysClaims: number[] = [];
   const exposureRatioClaims: MetricClaim[] = [];
+  const strategyFinalNavClaims: number[] = [];
+  const benchmarkFinalNavClaims: number[] = [];
+  const strategyFinalEquityClaims: number[] = [];
+  const benchmarkFinalEquityClaims: number[] = [];
   const parseIntClaim = (raw: string): number | null => {
     const n = Number(raw.replace(/,/g, ""));
     return Number.isInteger(n) && n >= 0 ? n : null;
@@ -1359,6 +1363,56 @@ export function auditReportTraceability(
                 cells[benchColIdx],
               );
               if (dm2) benchmarkTroughDateClaims.push(dm2[1]);
+            }
+            handledComparisonRow = true;
+          } else if (
+            /(?:期末(?:累计)?净值|最终(?:累计)?净值|累计净值|终值净值|final\s*nav|ending\s*nav)/i.test(
+              rowLabel,
+            ) &&
+            !/(?:回撤|峰|谷|peak|trough|drawdown)/i.test(rowLabel)
+          ) {
+            if (stratColIdx >= 0) {
+              const nm = /(?<![\d.,])(\d+(?:,\d{3})*(?:\.\d+)?)(?!\s*%)/.exec(
+                cells[stratColIdx],
+              );
+              if (nm) {
+                const v = parseNumClaim(nm[1]);
+                if (v !== null) strategyFinalNavClaims.push(v);
+              }
+            }
+            if (benchColIdx >= 0) {
+              const nm = /(?<![\d.,])(\d+(?:,\d{3})*(?:\.\d+)?)(?!\s*%)/.exec(
+                cells[benchColIdx],
+              );
+              if (nm) {
+                const v = parseNumClaim(nm[1]);
+                if (v !== null) benchmarkFinalNavClaims.push(v);
+              }
+            }
+            handledComparisonRow = true;
+          } else if (
+            /(?:期末(?:总)?资金|期末(?:总)?权益|最终(?:总)?资金|最终(?:总)?权益|终值资金|终值权益|final\s*(?:equity|capital)|ending\s*(?:equity|capital))/i.test(
+              rowLabel,
+            ) &&
+            !/(?:初始|initial)/i.test(rowLabel)
+          ) {
+            const extractEq = (cell: string): number | null => {
+              const nm =
+                /(?:¥|￥|\$|RMB|CNY)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万)?/i.exec(
+                  cell,
+                );
+              if (!nm) return null;
+              const v = parseNumClaim(nm[1]);
+              if (v === null) return null;
+              return nm[2] ? v * 10000 : v;
+            };
+            if (stratColIdx >= 0) {
+              const v = extractEq(cells[stratColIdx]);
+              if (v !== null) strategyFinalEquityClaims.push(v);
+            }
+            if (benchColIdx >= 0) {
+              const v = extractEq(cells[benchColIdx]);
+              if (v !== null) benchmarkFinalEquityClaims.push(v);
             }
             handledComparisonRow = true;
           }
@@ -1583,6 +1637,52 @@ export function auditReportTraceability(
           const c = parsePctClaim(`${firstPct[1]}%`);
           if (c) exposureRatioClaims.push(c);
         } else if (
+          /(?:期末(?:累计)?净值|最终(?:累计)?净值|累计净值|终值净值|final\s*nav|ending\s*nav)/i.test(
+            label,
+          ) &&
+          !/(?:回撤|峰|谷|peak|trough|drawdown)/i.test(label)
+        ) {
+          const nm = /(?<![\d.,])(\d+(?:,\d{3})*(?:\.\d+)?)(?!\s*%)/.exec(
+            valueCells,
+          );
+          if (nm) {
+            const v = parseNumClaim(nm[1]);
+            if (v !== null) {
+              if (
+                /(?:基准|买入持有|benchmark)/i.test(label) &&
+                !/(?:策略|组合|strategy)/i.test(label)
+              ) {
+                benchmarkFinalNavClaims.push(v);
+              } else {
+                strategyFinalNavClaims.push(v);
+              }
+            }
+          }
+        } else if (
+          /(?:期末(?:总)?资金|期末(?:总)?权益|最终(?:总)?资金|最终(?:总)?权益|终值资金|终值权益|final\s*(?:equity|capital)|ending\s*(?:equity|capital))/i.test(
+            label,
+          ) &&
+          !/(?:初始|initial)/i.test(label)
+        ) {
+          const nm =
+            /(?:¥|￥|\$|RMB|CNY)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万)?/i.exec(
+              valueCells,
+            );
+          if (nm) {
+            const rawV = parseNumClaim(nm[1]);
+            if (rawV !== null) {
+              const v = nm[2] ? rawV * 10000 : rawV;
+              if (
+                /(?:基准|买入持有|benchmark)/i.test(label) &&
+                !/(?:策略|组合|strategy)/i.test(label)
+              ) {
+                benchmarkFinalEquityClaims.push(v);
+              } else {
+                strategyFinalEquityClaims.push(v);
+              }
+            }
+          }
+        } else if (
           /(?:最大回撤峰谷|回撤峰谷|最大回撤区间|回撤区间|回撤起止|drawdown\s*(?:window|period|peak.*trough))/i.test(
             label,
           )
@@ -1654,7 +1754,7 @@ export function auditReportTraceability(
 
       // Split into sub-clauses on Chinese/ASCII commas for clean scoped matching
       const clauses = sentence
-        .split(/[，,]/)
+        .split(/，|,(?!\d{3}\b)/)
         .map((c) => c.trim())
         .filter((c) => c.length > 0);
 
@@ -1904,6 +2004,47 @@ export function auditReportTraceability(
           for (const m of clause.matchAll(exposureRe)) {
             const c = parsePctClaim(`${m[1]}%`);
             if (c) exposureRatioClaims.push(c);
+          }
+
+          // Strategy & Benchmark Final NAV (e.g. "策略期末净值 88.00", "期末净值 0.9186", "基准期末净值 1.8844")
+          const finalNavRe =
+            /(?:(?:(?:同期)?(?:买入持有(?:基准)?|基准)|benchmark|(?:本|该|双均线|均线|组合)?(?:策略|组合)|strategy)(?:[（(][^）)\n]{1,20}[）)])?\s*(?:的)?)?(?:期末(?:累计)?净值|最终(?:累计)?净值|累计净值|终值净值|\bfinal\s+nav\b|\bending\s+nav\b)\s*(?:为|是|达|达到|升至|降至|约|约为|:|：|=|\bis\b|\bof\b|\bat\b)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)(?!\s*(?:%|元|块|万|天|日|年|月|次|笔|段))/gi;
+          for (const m of clause.matchAll(finalNavRe)) {
+            const full = m[0];
+            const sIdx = m.index ?? 0;
+            const before = clause.slice(Math.max(0, sIdx - 12), sIdx);
+            if (
+              /(?:回撤|峰|谷|peak|trough|drawdown|初始|initial)/i.test(
+                before + full,
+              )
+            ) {
+              continue;
+            }
+            const v = parseNumClaim(m[1]);
+            if (v === null) continue;
+            const isBench =
+              /(?:基准|买入持有|benchmark)/i.test(before + full) &&
+              !/(?:策略|组合|strategy)/i.test(before + full);
+            if (isBench) benchmarkFinalNavClaims.push(v);
+            else strategyFinalNavClaims.push(v);
+          }
+
+          // Strategy & Benchmark Final Equity (e.g. "期末资金 8,800,000.00 元", "策略期末权益 91,864.33 元")
+          const finalEquityRe =
+            /(?:(?:(?:同期)?(?:买入持有(?:基准)?|基准)|benchmark|(?:本|该|双均线|均线|组合)?(?:策略|组合)|strategy)(?:[（(][^）)\n]{1,20}[）)])?\s*(?:的)?)?(?:期末(?:总)?资金|期末(?:总)?权益|最终(?:总)?资金|最终(?:总)?权益|终值资金|终值权益|\bfinal\s+(?:equity|capital)\b|\bending\s+(?:equity|capital)\b)\s*(?:为|是|达|达到|升至|降至|约|约为|:|：|=|\bis\b|\bof\b|\bat\b)?\s*(?:¥|￥|\$|RMB|CNY)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万)?(?:\s*(?:元|块|RMB|CNY))?(?!\s*(?:%|天|日|年|月|次|笔|段|bps))/gi;
+          for (const m of clause.matchAll(finalEquityRe)) {
+            const full = m[0];
+            const sIdx = m.index ?? 0;
+            const before = clause.slice(Math.max(0, sIdx - 12), sIdx);
+            if (/(?:初始|initial)/i.test(before + full)) continue;
+            const rawV = parseNumClaim(m[1]);
+            if (rawV === null) continue;
+            const v = m[2] ? rawV * 10000 : rawV;
+            const isBench =
+              /(?:基准|买入持有|benchmark)/i.test(before + full) &&
+              !/(?:策略|组合|strategy)/i.test(before + full);
+            if (isBench) benchmarkFinalEquityClaims.push(v);
+            else strategyFinalEquityClaims.push(v);
           }
         }
 
@@ -2309,6 +2450,77 @@ export function auditReportTraceability(
     );
   }
 
+  const evalFloatMetric = (
+    label: string,
+    expectedVal: number,
+    digits: number,
+    tol: number,
+    claims: number[],
+  ): TraceabilityMetricCheck => {
+    const expectedStr = expectedVal.toFixed(digits);
+    const wrong = claims.find((v) => Math.abs(v - expectedVal) > tol);
+    if (wrong !== undefined) {
+      return {
+        label,
+        expected: expectedStr,
+        foundInReport: false,
+        claimed: wrong.toFixed(digits),
+        mismatchDetail: `待复核: ${label} claimed ${wrong.toFixed(digits)}, ledger is ${expectedStr}`,
+      };
+    }
+    return {
+      label,
+      expected: expectedStr,
+      foundInReport: true,
+      claimed: claims[0].toFixed(digits),
+    };
+  };
+
+  if (strategyFinalNavClaims.length > 0) {
+    metricChecks.push(
+      evalFloatMetric(
+        "Strategy Final NAV",
+        bt.strategy.finalNav,
+        4,
+        Math.max(0.005, Math.abs(bt.strategy.finalNav) * 0.001),
+        strategyFinalNavClaims,
+      ),
+    );
+  }
+  if (benchmarkFinalNavClaims.length > 0) {
+    metricChecks.push(
+      evalFloatMetric(
+        "Benchmark Final NAV",
+        bt.benchmark.finalNav,
+        4,
+        Math.max(0.005, Math.abs(bt.benchmark.finalNav) * 0.001),
+        benchmarkFinalNavClaims,
+      ),
+    );
+  }
+  if (strategyFinalEquityClaims.length > 0) {
+    metricChecks.push(
+      evalFloatMetric(
+        "Strategy Final Equity",
+        bt.strategy.finalEquity,
+        2,
+        Math.max(1.0, Math.abs(bt.strategy.finalEquity) * 0.001),
+        strategyFinalEquityClaims,
+      ),
+    );
+  }
+  if (benchmarkFinalEquityClaims.length > 0) {
+    metricChecks.push(
+      evalFloatMetric(
+        "Benchmark Final Equity",
+        bt.benchmark.finalEquity,
+        2,
+        Math.max(1.0, Math.abs(bt.benchmark.finalEquity) * 0.001),
+        benchmarkFinalEquityClaims,
+      ),
+    );
+  }
+
   // Per-holding-segment (H-NNN) date & return verification across Markdown tables and prose
   const segMismatches = new Map<string, string[]>();
   const addSegMismatch = (id: string, msg: string): void => {
@@ -2331,12 +2543,16 @@ export function auditReportTraceability(
   const SEG_SINGLE_TRADE_RE = /\b(T-\d{2,})\b/g;
   const SEG_PCT_GLOBAL_RE = /([+−-]?\s*\d+(?:\.\d+)?)\s*%/g;
 
+  const SEG_HOLD_DAYS_RE =
+    /(?:持有(?:天数|时长|周期|期)?(?:仅|仅有|共|共计|长达|约|约为|为|是|:|：|=)?\s*(\d+(?:,\d{3})*)\s*(?:个?交易日|天|日)|\bholding\s+(?:days?|period)\s*(?:of|is|=|:)?\s*(\d+(?:,\d{3})*)\s*(?:trading\s+)?(?:days?|d\b)|\b(\d+(?:,\d{3})*)\s*(?:trading\s+)?days?\s+held\b)/gi;
+
   const verifySegmentSpan = (
     segId: string,
     spanText: string,
     checkDates: boolean,
     checkReturn: boolean,
     checkTrades = true,
+    checkHoldingDays = true,
   ): void => {
     const seg = segMap.get(segId);
     if (!seg) return;
@@ -2510,6 +2726,23 @@ export function auditReportTraceability(
         }
       }
     }
+
+    if (checkHoldingDays) {
+      for (const hm of spanText.matchAll(SEG_HOLD_DAYS_RE)) {
+        const sIdx = hm.index ?? 0;
+        const before = spanText.slice(Math.max(0, sIdx - 8), sIdx);
+        if (/(?:平均|avg\.?|average)\s*$/i.test(before)) continue;
+        const rawDays = hm[1] ?? hm[2] ?? hm[3];
+        if (!rawDays) continue;
+        const claimedDays = Number(rawDays.replace(/,/g, ""));
+        if (Number.isInteger(claimedDays) && claimedDays !== seg.holdingDays) {
+          addSegMismatch(
+            segId,
+            `holdingDays claimed ${claimedDays}d, ledger is ${seg.holdingDays}d`,
+          );
+        }
+      }
+    }
   };
 
   let segTableHeaders: string[] | null = null;
@@ -2598,8 +2831,32 @@ export function auditReportTraceability(
                 `exitTradeId claimed ${tm2[1]}, ledger is ${seg.exitTradeId ?? "open"}`,
               );
             }
+          } else if (
+            /(?:持有天数|持有时长|持有周期|天数|holding\s*days?|days\s*held)/i.test(
+              hdr,
+            ) &&
+            !/(?:平均|avg|average)/i.test(hdr)
+          ) {
+            const dmDays =
+              /^(\d+(?:,\d{3})*)(?:\s*(?:个?交易日|天|日|d\b|days?))?$/i.exec(
+                cell,
+              );
+            if (dmDays) {
+              const claimedDays = Number(dmDays[1].replace(/,/g, ""));
+              if (
+                Number.isInteger(claimedDays) &&
+                claimedDays !== seg.holdingDays
+              ) {
+                addSegMismatch(
+                  segId,
+                  `holdingDays claimed ${claimedDays}d, ledger is ${seg.holdingDays}d`,
+                );
+              }
+            } else {
+              verifySegmentSpan(segId, cell, false, false, false, true);
+            }
           } else {
-            verifySegmentSpan(segId, cell, true, !isSkipPctCol, true);
+            verifySegmentSpan(segId, cell, true, !isSkipPctCol, true, true);
             for (const dm2 of cell.matchAll(SEG_SINGLE_DATE_RE)) {
               rowDates.push(dm2[1]);
             }
@@ -2659,7 +2916,8 @@ export function auditReportTraceability(
     } else if (lineSegIds.length > 1 || isMarkdownHeading) {
       activeBlockSegId = null;
     } else if (activeBlockSegId) {
-      if (SEG_ATTR_LINE_RE.test(trimmedClean)) {
+      const isBulletRawLine = /^\s*[-*+•]\s+/.test(rawLine);
+      if (isBulletRawLine || SEG_ATTR_LINE_RE.test(trimmedClean)) {
         const labelPrefix =
           trimmedClean.replace(/^[-*+•]\s+/, "").split(/[:：]/)[0] ?? "";
         const hasTradeIds = /\bT-\d{2,}\b/.test(trimmedClean);
@@ -2670,17 +2928,23 @@ export function auditReportTraceability(
           const checkRetAttr =
             SEG_RETURN_ATTR_RE.test(labelPrefix) &&
             !SEG_NON_RETURN_LABEL_RE.test(labelPrefix);
-          if (checkDateAttr || checkRetAttr || hasTradeIds) {
-            verifySegmentSpan(
-              activeBlockSegId,
-              trimmedClean,
-              checkDateAttr,
-              checkRetAttr,
-              hasTradeIds,
-            );
-          }
-        } else if (hasTradeIds) {
-          verifySegmentSpan(activeBlockSegId, trimmedClean, false, false, true);
+          verifySegmentSpan(
+            activeBlockSegId,
+            trimmedClean,
+            checkDateAttr,
+            checkRetAttr,
+            hasTradeIds,
+            true,
+          );
+        } else {
+          verifySegmentSpan(
+            activeBlockSegId,
+            trimmedClean,
+            false,
+            false,
+            hasTradeIds,
+            true,
+          );
         }
         continue;
       }

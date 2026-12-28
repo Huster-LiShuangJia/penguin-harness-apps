@@ -671,4 +671,62 @@ describe("Report traceability auditor & Agent JSON extraction", () => {
       expect(mc?.mismatchDetail).toContain("待复核");
     }
   });
+
+  it("flags falsified per-segment holding days (H-005 24d -> 999d) and falsified strategy final NAV / final equity", async () => {
+    const bt = await buildBacktest();
+    const cleanReport = [
+      "# 中证全指 20/60 SMA 策略复盘",
+      "| 指标 | 策略 (Strategy) | 基准 (Benchmark) |",
+      "|---|---|---|",
+      "| 累计收益率 | -8.14% | +88.44% |",
+      "| 最大回撤 | -59.82% | -57.85% |",
+      "| 最大回撤峰谷 | 2015-06-12 -> 2025-04-07 | 2015-06-12 -> 2018-10-18 |",
+      "| 上涨段占比 | 33.3% (12/36) | N/A |",
+      "| 策略累计净值 | 0.9186 | 1.8844 |",
+      "",
+      "**1. H-005 (亏损最大)**",
+      "* **交易编号**：买入 T-009 / 卖出 T-010",
+      "* **持有区间**：2013-05-22 至 2013-06-28",
+      "* **收益率**：**-14.67%**",
+      "* **归因分析**：持有仅 24 天。在 2013 年基准上涨 +5.21% 的背景下，策略大幅亏损。",
+      "",
+      "策略期末净值 0.9186，期末资金 91,864.33 元。",
+    ].join("\n");
+
+    const ok = auditReportTraceability(cleanReport, bt);
+    expect(ok.passed).toBe(true);
+    expect(ok.scorePct).toBe(100);
+
+    // 1. Falsify H-005 holding days 24 -> 999 (exact maintainer repro)
+    const badHold = auditReportTraceability(
+      cleanReport.replace("持有仅 24 天", "持有仅 999 天"),
+      bt,
+    );
+    expect(badHold.passed).toBe(false);
+    expect(badHold.scorePct).toBeLessThan(100);
+    const h5Cite = badHold.citations.find((c) => c.token === "H-005");
+    expect(h5Cite?.verified).toBe(false);
+    expect(h5Cite?.detail).toContain("holdingDays claimed 999d");
+
+    // 2. Falsify Strategy Final NAV 88.00 and Final Equity 8,800,000.00 (exact maintainer repro)
+    const badNavEq = auditReportTraceability(
+      cleanReport.replace(
+        "策略期末净值 0.9186，期末资金 91,864.33 元。",
+        "策略期末净值 88.00，期末资金 8,800,000.00 元。",
+      ),
+      bt,
+    );
+    expect(badNavEq.passed).toBe(false);
+    expect(badNavEq.scorePct).toBeLessThan(100);
+    const navCheck = badNavEq.metricChecks.find(
+      (m) => m.label === "Strategy Final NAV",
+    );
+    const eqCheck = badNavEq.metricChecks.find(
+      (m) => m.label === "Strategy Final Equity",
+    );
+    expect(navCheck?.foundInReport).toBe(false);
+    expect(navCheck?.mismatchDetail).toContain("待复核");
+    expect(eqCheck?.foundInReport).toBe(false);
+    expect(eqCheck?.mismatchDetail).toContain("待复核");
+  });
 });
