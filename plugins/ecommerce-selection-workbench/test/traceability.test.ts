@@ -732,11 +732,105 @@ describe("traceability ledger & report citation auditor", () => {
     ).toContain("Unit Gross Profit");
   });
 
-  it("exits cleanly on truncated JSON starting at index 0 without hanging", () => {
+  it("exits cleanly on truncated JSON starting at index 0 without hanging, and never steals nested skuOverrides as top-level config", () => {
     const t0 = Date.now();
     expect(() => extractJsonObject('{"mode":')).toThrow();
     expect(() => extractJsonObject('{"a": 1')).toThrow();
     expect(() => extractJsonObject('prefix {"mode":')).toThrow();
     expect(Date.now() - t0).toBeLessThan(200);
+
+    const fullPromoJson = JSON.stringify({
+      mode: "discount_rate",
+      discountRate: 0.15,
+      extraPromoCostPerUnit: 0,
+      skuOverrides: {
+        "SKU-104": { mode: "discount_rate", discountRate: 0.5 },
+      },
+      explanation: "全场 85 折，SKU-104 单品 5 折清仓",
+    });
+
+    // Leading prose ("模型输出：") + complete JSON must return the full top-level object
+    const parsedWithPrefix = extractJsonObject(`模型输出：${fullPromoJson}`);
+    expect(parsedWithPrefix.discountRate).toBe(0.15);
+    expect(
+      (
+        parsedWithPrefix.skuOverrides as Record<
+          string,
+          { discountRate: number }
+        >
+      )?.["SKU-104"]?.discountRate,
+    ).toBe(0.5);
+
+    // Stripping the trailing two `}}` must REJECT instead of stealing nested SKU-104's 0.5 discount
+    const truncated = fullPromoJson.slice(0, -2);
+    expect(() => extractJsonObject(truncated)).toThrow();
+    expect(() => extractJsonObject(`模型输出：${truncated}`)).toThrow();
+    expect(() =>
+      extractJsonObject("```json\n" + truncated + "\n```"),
+    ).toThrow();
+  });
+
+  it("verifies per-SKU original salePrice and unitCost in both prose and Markdown tables (catches SKU-105 cost 38->800 and price 119->900)", async () => {
+    const { dataset, analysis } = await loadFixture();
+    const risk = analysis.products.find(
+      (p) => p.productId === analysis.portfolio.highestRiskSkuId,
+    )!;
+    const runnerUp = analysis.products[1];
+
+    const goodMd = [
+      `组合加权毛利率为 ${(analysis.portfolio.weightedGrossMarginRate * 100).toFixed(2)}%。`,
+      `30 日总 GMV 为 ${analysis.portfolio.totalGmv30d.toFixed(2)}，总毛利 ${analysis.portfolio.totalGrossProfit30d.toFixed(2)}。`,
+      `高风险预警款为 ${risk.productId}（退货率 ${(risk.returnRate * 100).toFixed(1)}%），次选款 ${runnerUp.productId}（毛利率 ${(runnerUp.grossMarginRate * 100).toFixed(2)}%）。`,
+      "主推 SKU-105（原始第 6 行，评价 R-025，原价 119 元，单位成本 38 元）毛利率 68.07%，毛利保本增幅 +28.27%，保本销量 1,437 件，促销价 101.15 元，折后单位毛利 63.15 元。",
+      "",
+      "| SKU | 原价 | 单位成本 | 促销价 | 促销后单位毛利 |",
+      "|---|---:|---:|---:|---:|",
+      "| SKU-105 | 119 | 38 | 101.15 | 63.15 |",
+    ].join("\n");
+
+    const okAudit = auditReportTraceability(goodMd, dataset, analysis);
+    expect(okAudit.passed).toBe(true);
+    expect(okAudit.scorePct).toBe(100);
+
+    // 1. Falsify unitCost 38 -> 800 in prose
+    const badCostProse = auditReportTraceability(
+      goodMd.replace("单位成本 38 元", "成本 800 元"),
+      dataset,
+      analysis,
+    );
+    expect(badCostProse.passed).toBe(false);
+    expect(badCostProse.scorePct).toBeLessThan(100);
+    expect(
+      badCostProse.citations.find((c) => c.token === "SKU-105")?.verified,
+    ).toBe(false);
+
+    // 2. Falsify salePrice 119 -> 900 in prose
+    const badPriceProse = auditReportTraceability(
+      goodMd.replace("原价 119 元", "原价 900 元"),
+      dataset,
+      analysis,
+    );
+    expect(badPriceProse.passed).toBe(false);
+    expect(badPriceProse.scorePct).toBeLessThan(100);
+    expect(
+      badPriceProse.citations.find((c) => c.token === "SKU-105")?.verified,
+    ).toBe(false);
+
+    // 3. Falsify unitCost 38 -> 800 and salePrice 119 -> 900 in Markdown table
+    const badCostTable = auditReportTraceability(
+      goodMd.replace("| SKU-105 | 119 | 38 |", "| SKU-105 | 119 | 800 |"),
+      dataset,
+      analysis,
+    );
+    expect(badCostTable.passed).toBe(false);
+    expect(badCostTable.scorePct).toBeLessThan(100);
+
+    const badPriceTable = auditReportTraceability(
+      goodMd.replace("| SKU-105 | 119 | 38 |", "| SKU-105 | 900 | 38 |"),
+      dataset,
+      analysis,
+    );
+    expect(badPriceTable.passed).toBe(false);
+    expect(badPriceTable.scorePct).toBeLessThan(100);
   });
 });

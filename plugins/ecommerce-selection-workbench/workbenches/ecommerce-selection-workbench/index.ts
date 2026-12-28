@@ -34,6 +34,7 @@ import {
   utf8ByteLength,
 } from "./ingest.js";
 import type {
+  AiStrategyReport,
   CommerceDataset,
   PromotionScenarioConfig,
   WorkbenchState,
@@ -321,6 +322,14 @@ export function createWorkbenchHandler(
     );
   }
 
+  function findCurrentReport(
+    st: WorkbenchState,
+    analysisId: string | null,
+  ): AiStrategyReport | null {
+    if (!analysisId) return null;
+    return st.reports.find((r) => r.analysisId === analysisId) ?? null;
+  }
+
   function pruneState(st: WorkbenchState): void {
     while (st.datasets.length > MAX_DATASETS) {
       let evictIdx = -1;
@@ -396,6 +405,7 @@ export function createWorkbenchHandler(
             reports: st.reports.filter(
               (r) => !activeDataset || r.datasetId === activeDataset.id,
             ),
+            currentReport: findCurrentReport(st, st.latestAnalysis?.id ?? null),
           });
         }
 
@@ -417,6 +427,7 @@ export function createWorkbenchHandler(
               promoConfig: st.promoConfig,
               analysis: st.latestAnalysis,
               reports: st.reports.filter((r) => r.datasetId === sample.id),
+              currentReport: findCurrentReport(st, st.latestAnalysis.id),
             });
           });
         }
@@ -477,6 +488,10 @@ export function createWorkbenchHandler(
               audit: built.audit,
               promoConfig: st.promoConfig,
               analysis: st.latestAnalysis,
+              reports: st.reports.filter(
+                (r) => r.datasetId === built.dataset!.id,
+              ),
+              currentReport: findCurrentReport(st, st.latestAnalysis.id),
             });
           });
         }
@@ -499,6 +514,7 @@ export function createWorkbenchHandler(
               promoConfig: st.promoConfig,
               analysis: st.latestAnalysis,
               reports: st.reports.filter((r) => r.datasetId === found.id),
+              currentReport: findCurrentReport(st, st.latestAnalysis.id),
             });
           });
         }
@@ -520,6 +536,10 @@ export function createWorkbenchHandler(
             return jsonResponse({
               promoConfig: st.promoConfig,
               analysis: st.latestAnalysis,
+              reports: st.reports.filter(
+                (r) => r.datasetId === activeDataset.id,
+              ),
+              currentReport: findCurrentReport(st, st.latestAnalysis.id),
             });
           });
         }
@@ -556,6 +576,13 @@ export function createWorkbenchHandler(
               promoConfig: parsed.config,
               explanation: parsed.explanation,
               analysis,
+              reports: latest.reports.filter(
+                (r) => r.datasetId === pinnedDataset.id,
+              ),
+              currentReport: findCurrentReport(
+                latest,
+                latest.latestAnalysis?.id ?? analysis.id,
+              ),
             });
           });
         }
@@ -595,6 +622,10 @@ export function createWorkbenchHandler(
               report,
               reports: latest.reports.filter(
                 (r) => r.datasetId === pinnedDataset.id,
+              ),
+              currentReport: findCurrentReport(
+                latest,
+                latest.latestAnalysis?.id ?? null,
               ),
             });
           });
@@ -640,15 +671,17 @@ export function createWorkbenchHandler(
 
         if (method === "GET" && route === "/export/report") {
           const st = await loadState();
-          const activeDataset = getActiveDataset(st);
           const reportId = query.id;
           const report = reportId
             ? st.reports.find((r) => r.id === reportId)
-            : (st.reports.find(
-                (r) => !activeDataset || r.datasetId === activeDataset.id,
-              ) ?? st.reports[0]);
+            : findCurrentReport(st, st.latestAnalysis?.id ?? null);
           if (!report) {
-            return errorResponse("No generated AI strategy report found.", 404);
+            return errorResponse(
+              reportId
+                ? "Requested AI strategy report was not found."
+                : "No generated AI strategy report found for the current analysis.",
+              404,
+            );
           }
           const format = query.format === "json" ? "json" : "md";
           if (format === "json") {

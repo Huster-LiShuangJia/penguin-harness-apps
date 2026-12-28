@@ -26,6 +26,7 @@ const state = {
   analysis: null,
   reports: [],
   activeReportId: null,
+  reportError: "",
   nlPromoPrompt: "",
   nlPromoExplanation: "",
   reportFocusPrompt: "",
@@ -754,21 +755,63 @@ function renderPromoTab() {
   `;
 }
 
+function syncActiveReportForAnalysis(analysis, reports = state.reports) {
+  state.reportError = "";
+  const matched = analysis
+    ? (reports || []).find((r) => r.analysisId === analysis.id) || null
+    : null;
+  state.activeReportId = matched ? matched.id : null;
+}
+
 function renderReportTab() {
-  const activeReport =
-    state.reports.find((r) => r.id === state.activeReportId) ||
-    state.reports[0] ||
-    null;
+  const activeReport = state.activeReportId
+    ? state.reports.find((r) => r.id === state.activeReportId) || null
+    : null;
+  const currentAnalysisId = state.analysis?.id || null;
+  const isCurrentReport = Boolean(
+    activeReport &&
+    currentAnalysisId &&
+    activeReport.analysisId === currentAnalysisId,
+  );
+  const currentCount = currentAnalysisId
+    ? state.reports.filter((r) => r.analysisId === currentAnalysisId).length
+    : 0;
+  const historyCount = state.reports.length - currentCount;
 
   const citationCap = 36;
   const hiddenCitations = activeReport
     ? Math.max(0, activeReport.traceability.citations.length - citationCap)
     : 0;
 
+  const staleBannerHtml =
+    activeReport && !isCurrentReport
+      ? `<div class="audit-scorecard warn" style="margin-bottom:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <strong>${esc(state.lang === "zh" ? "历史分析报告（非当前促销试算）" : "Historical Report (Not Current Analysis)")}</strong>
+            <span class="muted">${esc(state.lang === "zh" ? `绑定旧分析 ${activeReport.analysisId} ≠ 当前 ${currentAnalysisId || "-"}` : `Bound to ${activeReport.analysisId} ≠ current ${currentAnalysisId || "-"}`)}</span>
+          </div>
+          <div class="muted" style="margin-top:4px;font-size:12px">${esc(state.lang === "zh" ? "该报告属于变更促销参数前的历史分析，不能代表当前分析「校验通过」；请重新点击生成报告。" : "This report belongs to an earlier analysis snapshot and does not validate the current promotion settings.")}</div>
+        </div>`
+      : "";
+
+  const auditHeadingText = activeReport
+    ? isCurrentReport
+      ? activeReport.traceability.passed
+        ? state.lang === "zh"
+          ? "可溯源校验通过"
+          : "Traceability Audit PASS"
+        : state.lang === "zh"
+          ? "存在待复核引用"
+          : "Traceability Review Needed"
+      : state.lang === "zh"
+        ? `历史报告当时校验：${activeReport.traceability.passed ? "通过" : "待复核"}（非当前分析）`
+        : `Historical Snapshot (was ${activeReport.traceability.passed ? "PASS" : "REVIEW"} — Not Current)`
+    : "";
+
   const auditHtml = activeReport
-    ? `<div class="audit-scorecard ${activeReport.traceability.passed ? "pass" : "warn"}">
+    ? `${staleBannerHtml}<div class="audit-scorecard ${isCurrentReport && activeReport.traceability.passed ? "pass" : "warn"}">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-          <strong>${esc(activeReport.traceability.passed ? (state.lang === "zh" ? "可溯源校验通过" : "Traceability Audit PASS") : state.lang === "zh" ? "存在待复核引用" : "Traceability Review Needed")} · ${activeReport.traceability.scorePct}%</strong>
+          <strong>${esc(auditHeadingText)} · ${activeReport.traceability.scorePct}%</strong>
           <span class="muted">${esc(activeReport.traceability.summary)}</span>
         </div>
         <div class="pill-list">
@@ -840,22 +883,56 @@ function renderReportTab() {
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px">
         <button class="btn btn-primary" id="btn-gen-report" ${state.busy ? "disabled" : ""}>${esc(state.busy ? state.busyText : t("genReport"))}</button>
         ${
-          state.reports.length > 1
+          state.reports.length > 0
             ? `<select id="sel-report-history" style="padding:6px 9px;border-radius:6px;border:1px solid var(--border-strong)">
+                ${
+                  !activeReport
+                    ? `<option value="" selected>${esc(state.lang === "zh" ? "— 当前分析尚未生成报告（可切换查看历史） —" : "— No report for current analysis (select history) —")}</option>`
+                    : ""
+                }
                 ${state.reports
-                  .map(
-                    (r) =>
-                      `<option value="${esc(r.id)}" ${activeReport && r.id === activeReport.id ? "selected" : ""}>${esc(r.generatedAt.slice(0, 19).replace("T", " "))} (${r.traceability.scorePct}%)</option>`,
-                  )
+                  .map((r) => {
+                    const isCur = Boolean(
+                      currentAnalysisId && r.analysisId === currentAnalysisId,
+                    );
+                    const tag = isCur
+                      ? state.lang === "zh"
+                        ? "[当前分析]"
+                        : "[Current]"
+                      : state.lang === "zh"
+                        ? "[历史分析]"
+                        : "[Historical]";
+                    return `<option value="${esc(r.id)}" ${activeReport && r.id === activeReport.id ? "selected" : ""}>${tag} ${esc(r.generatedAt.slice(0, 19).replace("T", " "))} (${r.traceability.scorePct}%)</option>`;
+                  })
                   .join("")}
               </select>`
             : ""
         }
       </div>
       ${
+        state.reportError
+          ? `<div class="audit-scorecard warn" style="margin-bottom:10px;border-color:#b42318">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                <strong>${esc(state.lang === "zh" ? "本次报告生成失败" : "Report Generation Failed")}</strong>
+                <span class="muted">${esc(state.lang === "zh" ? "✗ 未生成当前分析报告" : "✗ GENERATION FAILED")}</span>
+              </div>
+              <div style="margin-top:4px;font-size:12px;color:#b42318">${esc(state.reportError)}</div>
+              <div class="muted" style="margin-top:4px;font-size:12px">${esc(state.lang === "zh" ? "历史报告不会显示为本次校验通过；请修复错误后重新生成。" : "Historical reports are never displayed as passing for a failed generation.")}</div>
+            </div>`
+          : ""
+      }
+      ${
         activeReport
           ? `${auditHtml}<div class="md-body">${renderMarkdownSafe(activeReport.markdown)}</div>`
-          : `<p class="muted">${esc(state.lang === "zh" ? "尚未生成 AI 策略报告。点击上方按钮调用宿主 PenguinHarness Agent（严格 deny-all 只读会话）基于当前经营账本与评论语料生成报告。" : "No AI strategy report generated yet. Click the button above to invoke PenguinHarness Agent (strict deny-all session).")}</p>`
+          : `<p class="muted">${esc(
+              historyCount > 0
+                ? state.lang === "zh"
+                  ? `当前分析（${currentAnalysisId || "-"}）尚未生成报告；上方下拉框中共有 ${historyCount} 份历史分析报告可供参考（不代表当前分析校验通过）。`
+                  : `No report has been generated for the current analysis (${currentAnalysisId || "-"}). ${historyCount} historical report(s) are available in the selector above for reference only.`
+                : state.lang === "zh"
+                  ? "尚未生成 AI 策略报告。点击上方按钮调用宿主 PenguinHarness Agent（严格 deny-all 只读会话）基于当前经营账本与评论语料生成报告。"
+                  : "No AI strategy report generated yet. Click the button above to invoke PenguinHarness Agent (strict deny-all session).",
+            )}</p>`
       }
     </div>
   `;
@@ -1384,6 +1461,8 @@ function bindEvents() {
       });
       state.promoConfig = res.promoConfig;
       state.analysis = res.analysis;
+      if (res.reports) state.reports = res.reports;
+      syncActiveReportForAnalysis(state.analysis, state.reports);
       state.nlPromoExplanation = res.explanation || "";
       state.tab = "promo";
       state.notice =
@@ -1409,6 +1488,7 @@ function bindEvents() {
         ? "Agent 正在聚类评论并生成可溯源报告..."
         : "Generating traceable AI report...";
     state.error = "";
+    state.reportError = "";
     render();
     try {
       const res = await apiFetch("/agent/report", {
@@ -1420,12 +1500,15 @@ function bindEvents() {
       });
       state.reports = res.reports || [res.report, ...state.reports];
       state.activeReportId = res.report.id;
+      state.reportError = "";
       state.notice =
         state.lang === "zh"
           ? `AI 策略报告已生成，自动溯源核验得分 ${res.report.traceability.scorePct}%。`
           : `AI strategy report generated (traceability score ${res.report.traceability.scorePct}%).`;
     } catch (err) {
       state.error = err.message;
+      state.reportError = err.message;
+      state.activeReportId = null;
     } finally {
       state.busy = false;
       render();
@@ -1433,7 +1516,7 @@ function bindEvents() {
   });
 
   on("sel-report-history", "change", (e) => {
-    state.activeReportId = e.target.value;
+    state.activeReportId = e.target.value || null;
     render();
   });
 
@@ -1444,16 +1527,16 @@ function bindEvents() {
     downloadApi("/export/ledger?format=json", "ecommerce-ledger.json"),
   );
   on("btn-export-report-md", "click", () => {
-    const id = state.activeReportId || state.reports[0]?.id || "";
+    const id = state.activeReportId || "";
     downloadApi(
-      `/export/report?format=md&id=${encodeURIComponent(id)}`,
+      `/export/report?format=md${id ? `&id=${encodeURIComponent(id)}` : ""}`,
       "ecommerce-strategy-report.md",
     );
   });
   on("btn-export-report-json", "click", () => {
-    const id = state.activeReportId || state.reports[0]?.id || "";
+    const id = state.activeReportId || "";
     downloadApi(
-      `/export/report?format=json&id=${encodeURIComponent(id)}`,
+      `/export/report?format=json${id ? `&id=${encodeURIComponent(id)}` : ""}`,
       "ecommerce-strategy-report.json",
     );
   });
@@ -1608,6 +1691,8 @@ async function runPromoSimulate() {
     });
     state.promoConfig = res.promoConfig;
     state.analysis = res.analysis;
+    if (res.reports) state.reports = res.reports;
+    syncActiveReportForAnalysis(state.analysis, state.reports);
   } catch (err) {
     state.error = err.message;
   } finally {
@@ -1623,12 +1708,7 @@ async function refreshState() {
   if (data.promoConfig) state.promoConfig = data.promoConfig;
   state.analysis = data.analysis || null;
   state.reports = data.reports || [];
-  if (
-    state.activeReportId &&
-    !state.reports.some((r) => r.id === state.activeReportId)
-  ) {
-    state.activeReportId = state.reports[0]?.id || null;
-  }
+  syncActiveReportForAnalysis(state.analysis, state.reports);
 }
 
 (async function init() {

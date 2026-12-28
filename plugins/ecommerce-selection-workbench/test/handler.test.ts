@@ -338,9 +338,194 @@ describe("ecommerce-selection-workbench HTTP handler", () => {
     const handler3 = createWorkbenchHandler(host3);
     const t0 = Date.now();
     const parseRes = await handler3.handle(
-      mkReq("POST", "/agent/parse-promo", { instruction: "全场85折" }),
+      mkReq("POST", "/agent/parse-promo", { prompt: "全场85折" }),
     );
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(parseRes.status).toBeGreaterThanOrEqual(400);
+    expect(
+      String((parseRes.body as { error?: string }).error ?? ""),
+    ).not.toContain("prompt is required");
+  });
+
+  it("keeps top-level promo config with leading prose, rejects truncated outer JSON preserving state, flags falsified cost/price, and binds reports to analysisId", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "ecom-wb-dec28-"));
+    tempDirs.push(dir);
+
+    const fullPromoJson = JSON.stringify({
+      mode: "discount_rate",
+      discountRate: 0.15,
+      extraPromoCostPerUnit: 0,
+      skuOverrides: {
+        "SKU-104": { mode: "discount_rate", discountRate: 0.5 },
+      },
+      explanation: "全场 85 折，仅 SKU-104 五折清仓",
+    });
+
+    let nextReply: string | Error = `模型输出：${fullPromoJson}`;
+    const host = createMockHost(dir, {
+      responder: () => {
+        if (nextReply instanceof Error) throw nextReply;
+        return nextReply;
+      },
+    });
+    const handler = createWorkbenchHandler(host);
+
+    // 1. Complete JSON with leading "模型输出：" keeps SKU-101 at 85折 (254.15) and SKU-104 at 5折
+    const okParse = await handler.handle(
+      mkReq("POST", "/agent/parse-promo", {
+        prompt: "全场 85 折，只有 SKU-104 打 5 折清仓",
+      }),
+    );
+    expect(okParse.status).toBe(200);
+    const okParseBody = okParse.body as {
+      promoConfig: {
+        discountRate: number;
+        skuOverrides: Record<string, { discountRate?: number }>;
+      };
+      analysis: {
+        id: string;
+        promoSimulations: Array<{ productId: string; postSalePrice: number }>;
+      };
+    };
+    expect(okParseBody.promoConfig.discountRate).toBeCloseTo(0.15, 6);
+    expect(
+      okParseBody.promoConfig.skuOverrides["SKU-104"]?.discountRate,
+    ).toBeCloseTo(0.5, 6);
+    const sku101Post = okParseBody.analysis.promoSimulations.find(
+      (s) => s.productId === "SKU-101",
+    )?.postSalePrice;
+    expect(sku101Post).toBeCloseTo(254.15, 2);
+
+    // 2. Truncated outer JSON (missing last `}}`) MUST fail and preserve original promoConfig & SKU-101 = 254.15
+    for (const badPayload of [
+      fullPromoJson.slice(0, -2),
+      `模型输出：${fullPromoJson.slice(0, -2)}`,
+    ]) {
+      nextReply = badPayload;
+      const badParse = await handler.handle(
+        mkReq("POST", "/agent/parse-promo", {
+          prompt: "全场 85 折，只有 SKU-104 打 5 折清仓",
+        }),
+      );
+      expect(badParse.status).toBeGreaterThanOrEqual(400);
+      const stAfterBad = await handler.handle(mkReq("GET", "/state"));
+      const stBody = stAfterBad.body as {
+        promoConfig: { discountRate: number };
+        analysis: {
+          promoSimulations: Array<{ productId: string; postSalePrice: number }>;
+        };
+      };
+      expect(stBody.promoConfig.discountRate).toBeCloseTo(0.15, 6);
+      expect(
+        stBody.analysis.promoSimulations.find((s) => s.productId === "SKU-101")
+          ?.postSalePrice,
+      ).toBeCloseTo(254.15, 2);
+    }
+
+    // 3. Report with falsified SKU-105 cost=800 and salePrice=900 fails traceability via /agent/report
+    const stNow = (await handler.handle(mkReq("GET", "/state"))).body as {
+      analysis: {
+        id: string;
+        products: Array<{
+          productId: string;
+          grossMarginRate: number;
+          returnRate: number;
+        }>;
+        portfolio: {
+          totalGmv30d: number;
+          totalGrossProfit30d: number;
+          weightedGrossMarginRate: number;
+          highestRiskSkuId: string;
+        };
+      };
+    };
+    const p = stNow.analysis.portfolio;
+    const risk = stNow.analysis.products.find(
+      (x) => x.productId === p.highestRiskSkuId,
+    )!;
+    const runnerUp = stNow.analysis.products[1];
+    const goodReport = [
+      `组合加权毛利率为 ${(p.weightedGrossMarginRate * 100).toFixed(2)}%。`,
+      `30 日总 GMV 为 ${p.totalGmv30d.toFixed(2)}，总毛利 ${p.totalGrossProfit30d.toFixed(2)}。`,
+      `高风险预警款为 ${risk.productId}（退货率 ${(risk.returnRate * 100).toFixed(1)}%），次选款 ${runnerUp.productId}（毛利率 ${(runnerUp.grossMarginRate * 100).toFixed(2)}%）。`,
+      "SKU-105（原始第 6 行，评价 R-025，原价 119 元，成本 38 元）毛利率 68.07%，毛利保本增幅 +28.27%，保本销量 1,437 件，促销价 101.15 元，折后单位毛利 63.15 元。",
+    ].join("\n");
+
+    nextReply = goodReport
+      .replace("成本 38 元", "成本 800 元")
+      .replace("原价 119 元", "原价 900 元");
+    const badRep = await handler.handle(
+      mkReq("POST", "/agent/report", { language: "zh" }),
+    );
+    expect(badRep.status).toBe(200);
+    const badAudit = (badRep.body as { report: { traceability: any } }).report
+      .traceability;
+    expect(badAudit.passed).toBe(false);
+    expect(badAudit.scorePct).toBeLessThan(100);
+
+    // 4. Generate valid report for current analysisId -> currentReport populated
+    nextReply = goodReport;
+    const okRepRes = await handler.handle(
+      mkReq("POST", "/agent/report", { language: "zh" }),
+    );
+    expect(okRepRes.status).toBe(200);
+    const okRepBody = okRepRes.body as {
+      report: {
+        id: string;
+        analysisId: string;
+        traceability: { passed: boolean };
+      };
+      currentReport: { id: string; analysisId: string } | null;
+    };
+    expect(okRepBody.report.traceability.passed).toBe(true);
+    expect(okRepBody.report.analysisId).toBe(stNow.analysis.id);
+    expect(okRepBody.currentReport?.id).toBe(okRepBody.report.id);
+
+    // 5. Switch promotion to 50% off (全场五折) via /promo/simulate -> old report MUST NOT be currentReport
+    const sim50Res = await handler.handle(
+      mkReq("POST", "/promo/simulate", {
+        mode: "discount_rate",
+        discountRate: 0.5,
+        skuOverrides: {},
+      }),
+    );
+    expect(sim50Res.status).toBe(200);
+    const sim50Body = sim50Res.body as {
+      analysis: { id: string };
+      currentReport: unknown;
+      reports: Array<{ id: string }>;
+    };
+    expect(sim50Body.analysis.id).not.toBe(stNow.analysis.id);
+    expect(sim50Body.currentReport).toBeNull();
+    expect(sim50Body.reports.length).toBeGreaterThanOrEqual(1);
+
+    const st50 = await handler.handle(mkReq("GET", "/state"));
+    expect((st50.body as { currentReport: unknown }).currentReport).toBeNull();
+
+    // GET /export/report without ?id= returns 404 (never exports stale report as current)
+    const expCur = await handler.handle(
+      mkReq("GET", "/export/report?format=md"),
+    );
+    expect(expCur.status).toBe(404);
+
+    // Explicit ?id=<historicalId> still exports historical report
+    const expHist = await handler.handle(
+      mkReq(
+        "GET",
+        `/export/report?format=md&id=${encodeURIComponent(okRepBody.report.id)}`,
+      ),
+    );
+    expect(expHist.status).toBe(200);
+
+    // 6. Failed /agent/report under 5折 analysis must fail and keep currentReport === null
+    nextReply = new Error("Simulated report failure");
+    const failRep = await handler.handle(
+      mkReq("POST", "/agent/report", { language: "zh" }),
+    );
+    expect(failRep.status).toBeGreaterThanOrEqual(400);
+    const stAfterFail = await handler.handle(mkReq("GET", "/state"));
+    expect(
+      (stAfterFail.body as { currentReport: unknown }).currentReport,
+    ).toBeNull();
   });
 });

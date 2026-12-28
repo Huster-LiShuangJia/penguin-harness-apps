@@ -53,56 +53,90 @@ export function extractJsonObject(text: string): Record<string, unknown> {
     return null;
   };
 
+  // Scan left-to-right at top-level depth (0 -> 1 -> 0) ONLY.
+  // Never descend inside an unclosed outer `{` to steal a nested object (e.g. a single SKU override).
+  const scanTopLevelObject = (
+    source: string,
+  ): { obj: Record<string, unknown> | null; truncated: boolean } => {
+    let lastValid: Record<string, unknown> | null = null;
+    for (let start = 0; start < source.length; start++) {
+      if (source[start] !== "{") continue;
+      let depth = 0;
+      let inStr = false;
+      let escaped = false;
+      let closedAt = -1;
+      for (let i = start; i < source.length; i++) {
+        const ch = source[i];
+        if (inStr) {
+          if (escaped) {
+            escaped = false;
+          } else if (ch === "\\") {
+            escaped = true;
+          } else if (ch === '"') {
+            inStr = false;
+          }
+          continue;
+        }
+        if (ch === '"') {
+          inStr = true;
+        } else if (ch === "{") {
+          depth++;
+        } else if (ch === "}") {
+          depth--;
+          if (depth === 0) {
+            closedAt = i;
+            break;
+          }
+        }
+      }
+      if (closedAt < 0) {
+        // Outer `{` was never closed: treat as truncated rather than mining nested objects inside it.
+        return { obj: null, truncated: true };
+      }
+      const parsed = tryParseObj(source.slice(start, closedAt + 1));
+      if (parsed) {
+        lastValid = parsed;
+      }
+      start = closedAt;
+    }
+    return { obj: lastValid, truncated: false };
+  };
+
   const direct = tryParseObj(trimmed);
   if (direct) return direct;
 
+  // Complete fenced code blocks take precedence over surrounding prose
   const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
   const fenced: string[] = [];
   let fm: RegExpExecArray | null;
   while ((fm = fenceRe.exec(trimmed)) !== null) {
     fenced.push(fm[1].trim());
   }
-  for (let i = fenced.length - 1; i >= 0; i--) {
-    const obj = tryParseObj(fenced[i]);
-    if (obj) return obj;
-  }
-
-  // Scan from every `{` position (right-to-left) so an unbalanced `{` or `"` in leading
-  // prose cannot prevent extracting a valid JSON object later in the reply.
-  for (
-    let start = trimmed.lastIndexOf("{");
-    start >= 0;
-    start = start > 0 ? trimmed.lastIndexOf("{", start - 1) : -1
-  ) {
-    let depth = 0;
-    let inStr = false;
-    let escaped = false;
-    for (let i = start; i < trimmed.length; i++) {
-      const ch = trimmed[i];
-      if (inStr) {
-        if (escaped) {
-          escaped = false;
-        } else if (ch === "\\") {
-          escaped = true;
-        } else if (ch === '"') {
-          inStr = false;
-        }
-        continue;
+  if (fenced.length > 0) {
+    for (let i = fenced.length - 1; i >= 0; i--) {
+      const obj = tryParseObj(fenced[i]);
+      if (obj) return obj;
+    }
+    for (let i = fenced.length - 1; i >= 0; i--) {
+      const scanned = scanTopLevelObject(fenced[i]);
+      if (scanned.truncated) {
+        throw new Error(
+          "Agent response contained an incomplete or truncated JSON object.",
+        );
       }
-      if (ch === '"') {
-        inStr = true;
-      } else if (ch === "{") {
-        depth++;
-      } else if (ch === "}") {
-        depth--;
-        if (depth === 0) {
-          const obj = tryParseObj(trimmed.slice(start, i + 1));
-          if (obj) return obj;
-          break;
-        }
-      }
+      if (scanned.obj) return scanned.obj;
     }
   }
+
+  // Strip an unclosed opening markdown fence (e.g. ```json\n{...truncated) before top-level scan
+  const stripped = trimmed.replace(/^```(?:json)?\s*/i, "");
+  const top = scanTopLevelObject(stripped);
+  if (top.truncated) {
+    throw new Error(
+      "Agent response contained an incomplete or truncated JSON object.",
+    );
+  }
+  if (top.obj) return top.obj;
 
   throw new Error("Agent response did not contain a valid JSON object.");
 }

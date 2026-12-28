@@ -888,8 +888,12 @@ function extractSkuMetricClaims(
       } else if (
         !pctMatch &&
         numMatch &&
-        /(?:原价|售价|pre\s*price|^price$)/i.test(h) &&
-        !/(?:促销|折后|promo|post)/i.test(h)
+        /(?:原价|日常价|吊牌价|标价|挂牌价|折前(?:售)?价|促销前(?:售)?价|售价|单价|pre[- ]?(?:promo\s*)?price|sale\s*price|list\s*price|^price$)/i.test(
+          h,
+        ) &&
+        !/(?:促销(?!前)|折后|活动(?!前)|大促(?!前)|promo(?!.*pre)|post|discount|成本|cost|毛利|gp|净|net)/i.test(
+          h,
+        )
       ) {
         const val = Number(numMatch[1].replace(/,/g, ""));
         addCheck(
@@ -897,6 +901,23 @@ function extractSkuMetricClaims(
           val.toFixed(2),
           product.salePrice.toFixed(2),
           numClose(val, product.salePrice),
+        );
+      } else if (
+        !pctMatch &&
+        numMatch &&
+        /(?:单位成本|单件成本|每件成本|商品成本|采购成本|进货成本|进货价|进价|成本价|^成本$|unit\s*cost|product\s*cost|^cost$|cogs)/i.test(
+          h,
+        ) &&
+        !/(?:额外|促销|活动|附加|广告|投放|运费|物流|退货|平台|总|合计|extra|promo|ad|marketing|shipping|logistics|return|platform|total|率|占比|ratio|margin)/i.test(
+          h,
+        )
+      ) {
+        const val = Number(numMatch[1].replace(/,/g, ""));
+        addCheck(
+          "Unit Cost",
+          val.toFixed(2),
+          product.unitCost.toFixed(2),
+          numClose(val, product.unitCost),
         );
       } else if (
         !pctMatch &&
@@ -1293,6 +1314,52 @@ function extractSkuMetricClaims(
           numClose(val, sim.postNetUnitContribution),
         );
       }
+    }
+
+    // 2d-viii. Original Sale Price in prose (e.g. "原价 119 元", "售价 900 元", "原价从 119 元改成 900 元")
+    const salePriceProseRe =
+      /(?:原价|日常价|吊牌价|标价|挂牌价|折前(?:售)?价|促销前(?:售)?价|活动前(?:售)?价|售价|单价|\b(?:original|list|regular|pre[- ]?promo)\s+(?:sale\s+)?price\b|\bsale\s+price\b|\bprice\b)(?!\s*(?:下降|降幅|折扣|差|优势|带|区间|段|敏感|偏高|偏低))\s*(?:为|是|达|约|约为|从\s*(?:¥|￥|\$)?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:元|块)?\s*(?:改|调|升|降|虚报|写)?(?:为|至|成)|[:：=]|\bis\b|\bat\b|\bof\b)?\s*(?:¥|￥|\$|RMB|CNY)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(?:元|块|RMB|CNY))?(?!\s*(?:%|折|件|台|套|个|只|天|日|人|条|次|倍|[-~～]\s*\d))/gi;
+    for (const m of text.matchAll(salePriceProseRe)) {
+      const s = m.index ?? 0;
+      const before = text.slice(Math.max(0, s - 14), s);
+      if (
+        /(?:促销|折后|活动|大促|特惠|清仓|秒杀|券后|到手|目标|竞品|同行|平均|客单|成本|进货|promo(?:tion)?|discounted|post[- ]?promo|target|competitor|avg|average|cost)\s*$/i.test(
+          before,
+        )
+      ) {
+        continue;
+      }
+      const val = Number(m[1].replace(/,/g, ""));
+      if (!Number.isFinite(val)) continue;
+      addCheck(
+        "Sale Price",
+        val.toFixed(2),
+        product.salePrice.toFixed(2),
+        numClose(val, product.salePrice),
+      );
+    }
+
+    // 2d-ix. Unit Cost in prose (e.g. "成本 38 元", "单位成本 800 元", "成本从 38 元改成 800 元")
+    const unitCostProseRe =
+      /(?:单位成本|单件成本|每件成本|商品成本|采购成本|进货成本|进货价|进价|成本价|成本|\bunit\s+cost\b|\bproduct\s+cost\b|\bcogs\b|\bcost\b)(?!\s*(?:率|占比|结构|控制|优势|压力|高|低|上升|下降|增加|减少|变动|回收))\s*(?:为|是|达|约|约为|仅|高达|从\s*(?:¥|￥|\$)?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:元|块)?\s*(?:改|调|升|降|虚报|写)?(?:为|至|成)|[:：=]|\bis\b|\bat\b|\bof\b)?\s*(?:¥|￥|\$|RMB|CNY)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(?:元|块|RMB|CNY))?(?!\s*(?:%|折|件|台|套|个|只|天|日|人|条|次|倍|[-~～]\s*\d))/gi;
+    for (const m of text.matchAll(unitCostProseRe)) {
+      const s = m.index ?? 0;
+      const before = text.slice(Math.max(0, s - 14), s);
+      if (
+        /(?:额外|促销|活动|附加|广告|投放|引流|获客|运费|物流|履约|包装|退货|平台|佣金|总|合计|30\s*[天日]|extra|promo(?:tion)?|ad|ads|marketing|cac|shipping|logistics|fulfillment|packaging|return|platform|total|30d)\s*$/i.test(
+          before,
+        )
+      ) {
+        continue;
+      }
+      const val = Number(m[1].replace(/,/g, ""));
+      if (!Number.isFinite(val)) continue;
+      addCheck(
+        "Unit Cost",
+        val.toFixed(2),
+        product.unitCost.toFixed(2),
+        numClose(val, product.unitCost),
+      );
     }
 
     // 2e. Explicit source row number (excluding review row references like "R-025 (row #26)" or "评论第 26 行")
