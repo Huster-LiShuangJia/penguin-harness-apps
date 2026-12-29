@@ -729,4 +729,97 @@ describe("Report traceability auditor & Agent JSON extraction", () => {
     expect(eqCheck?.foundInReport).toBe(false);
     expect(eqCheck?.mismatchDetail).toContain("待复核");
   });
+
+  it("verifies execution timing claims (T+1 Close vs T+1 Open) in both directions against backtest config", async () => {
+    const btClose = await buildBacktest();
+    const csv = await readFile(CSI_CSV, "utf8");
+    const parsed = parseOhlcvCsv(csv, { isIntraday: false });
+    const ds: MarketDataset = {
+      id: "ds-dsh-open-check",
+      symbol: "000985.CSI",
+      name: "中证全指",
+      source: "unit-test bundled csv",
+      cutoffDate: parsed.bars[parsed.bars.length - 1].date,
+      cutoffTimezone: "Asia/Shanghai",
+      isIntraday: false,
+      createdAt: "2026-12-29T00:00:00Z",
+      rowCount: parsed.bars.length,
+      dateStart: parsed.bars[0].date,
+      dateEnd: parsed.bars[parsed.bars.length - 1].date,
+      audit: parsed.audit,
+      bars: parsed.bars,
+    };
+    const btOpen = runBacktest(ds, {
+      ...DEFAULT_DSH_CH10_CONFIG,
+      executionTiming: "t1_open",
+    });
+
+    const closeReport = [
+      "# 中证全指 20/60 SMA 策略投研复盘报告（T+1 Close）",
+      "* **执行时机**：信号确认后 T+1 收盘价成交 (T+1 Close)",
+      "| 指标 | 策略 | 基准 |",
+      "|---|---|---|",
+      "| 累计收益率 | -8.14% | +88.44% |",
+      "| 最大回撤 | -59.82% | -57.85% |",
+      "| 最大回撤峰谷 | 2015-06-12 -> 2025-04-07 | 2015-06-12 -> 2018-10-18 |",
+      "| 上涨段占比 | 33.3% (12/36) | N/A |",
+    ].join("\n");
+
+    const okClose = auditReportTraceability(closeReport, btClose);
+    expect(okClose.passed).toBe(true);
+    expect(okClose.scorePct).toBe(100);
+    expect(
+      okClose.metricChecks.find((m) => m.label === "Execution Timing")
+        ?.foundInReport,
+    ).toBe(true);
+
+    // Exact maintainer repro: change T+1 Close line to T+1 Open while backtest is t1_close
+    const badClose = auditReportTraceability(
+      closeReport.replace(
+        "信号确认后 T+1 收盘价成交 (T+1 Close)",
+        "信号确认后 T+1 开盘价成交 (T+1 Open)",
+      ),
+      btClose,
+    );
+    expect(badClose.passed).toBe(false);
+    expect(badClose.scorePct).toBeLessThan(100);
+    const badCloseTiming = badClose.metricChecks.find(
+      (m) => m.label === "Execution Timing",
+    );
+    expect(badCloseTiming?.foundInReport).toBe(false);
+    expect(badCloseTiming?.mismatchDetail).toContain("待复核");
+    expect(badCloseTiming?.claimed).toBe("T+1 Open");
+
+    // Reverse direction: t1_open backtest passes T+1 Open and flags T+1 Close
+    const fmtPctSigned = (v: number) =>
+      `${v > 0 ? "+" : ""}${(v * 100).toFixed(2)}%`;
+    const openReport = [
+      "# 中证全指 20/60 SMA 策略投研复盘报告（T+1 Open）",
+      "* **执行时机**：信号确认后 T+1 开盘价成交 (T+1 Open)",
+      "| 指标 | 策略 | 基准 |",
+      "|---|---|---|",
+      `| 累计收益率 | ${fmtPctSigned(btOpen.strategy.cumulativeReturn)} | ${fmtPctSigned(btOpen.benchmark.cumulativeReturn)} |`,
+      `| 最大回撤 | ${(btOpen.strategy.maxDrawdown * 100).toFixed(2)}% | ${(btOpen.benchmark.maxDrawdown * 100).toFixed(2)}% |`,
+      `| 最大回撤峰谷 | ${btOpen.strategy.maxDrawdownPeakDate} -> ${btOpen.strategy.maxDrawdownTroughDate} | ${btOpen.benchmark.maxDrawdownPeakDate} -> ${btOpen.benchmark.maxDrawdownTroughDate} |`,
+      `| 上涨段占比 | ${(btOpen.extra.positiveSegmentRatio * 100).toFixed(1)}% (${btOpen.extra.positiveSegmentCount}/${btOpen.extra.closedSegmentCount}) | N/A |`,
+    ].join("\n");
+
+    const okOpen = auditReportTraceability(openReport, btOpen);
+    expect(okOpen.passed).toBe(true);
+    expect(okOpen.scorePct).toBe(100);
+
+    const badOpen = auditReportTraceability(
+      openReport.replace(
+        "信号确认后 T+1 开盘价成交 (T+1 Open)",
+        "信号确认后 T+1 收盘价成交 (T+1 Close)",
+      ),
+      btOpen,
+    );
+    expect(badOpen.passed).toBe(false);
+    expect(badOpen.scorePct).toBeLessThan(100);
+    expect(
+      badOpen.metricChecks.find((m) => m.label === "Execution Timing")
+        ?.foundInReport,
+    ).toBe(false);
+  });
 });

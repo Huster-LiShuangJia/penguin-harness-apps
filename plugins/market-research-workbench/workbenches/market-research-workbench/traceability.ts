@@ -1158,6 +1158,39 @@ export function auditReportTraceability(
   const benchmarkFinalNavClaims: number[] = [];
   const strategyFinalEquityClaims: number[] = [];
   const benchmarkFinalEquityClaims: number[] = [];
+  const executionTimingClaims: Array<"t1_close" | "t1_open"> = [];
+  const CONTRAST_TIMING_PREFIX_RE =
+    /(?:相比|对比|而非|而不是|区别于|不同于|而非采用|vs\.?|versus|compared\s+(?:to|with)|rather\s+than|instead\s+of|\bnot\b)\s*$/i;
+  const collectTimingClaimsFromText = (
+    text: string,
+    allowBareCloseOpen = false,
+  ): void => {
+    const closeRe =
+      /(?:\bT\s*\+\s*1\s*(?:Close|收盘(?:价)?(?:成交)?)\b|\bT\s*\+\s*1\s*收盘(?:价)?(?:成交)?|次日收盘(?:价)?(?:成交)?|下一交易日收盘(?:价)?(?:成交)?|\bnext[-\s]?day\s+close\b)/gi;
+    const openRe =
+      /(?:\bT\s*\+\s*1\s*(?:Open|开盘(?:价)?(?:成交)?)\b|\bT\s*\+\s*1\s*开盘(?:价)?(?:成交)?|次日开盘(?:价)?(?:成交)?|下一交易日开盘(?:价)?(?:成交)?|\bnext[-\s]?day\s+open\b)/gi;
+    let matchedExplicit = false;
+    for (const m of text.matchAll(closeRe)) {
+      const idx = m.index ?? 0;
+      const before = text.slice(Math.max(0, idx - 16), idx);
+      if (CONTRAST_TIMING_PREFIX_RE.test(before)) continue;
+      executionTimingClaims.push("t1_close");
+      matchedExplicit = true;
+    }
+    for (const m of text.matchAll(openRe)) {
+      const idx = m.index ?? 0;
+      const before = text.slice(Math.max(0, idx - 16), idx);
+      if (CONTRAST_TIMING_PREFIX_RE.test(before)) continue;
+      executionTimingClaims.push("t1_open");
+      matchedExplicit = true;
+    }
+    if (allowBareCloseOpen && !matchedExplicit) {
+      const hasClose = /(?:收盘价?|\bclose\b)/i.test(text);
+      const hasOpen = /(?:开盘价?|\bopen\b)/i.test(text);
+      if (hasClose && !hasOpen) executionTimingClaims.push("t1_close");
+      else if (hasOpen && !hasClose) executionTimingClaims.push("t1_open");
+    }
+  };
   const parseIntClaim = (raw: string): number | null => {
     const n = Number(raw.replace(/,/g, ""));
     return Number.isInteger(n) && n >= 0 ? n : null;
@@ -1659,6 +1692,12 @@ export function auditReportTraceability(
             }
           }
         } else if (
+          /(?:执行时机|成交时点|成交方式|成交基准|撮合方式|execution\s*timing|fill\s*basis)/i.test(
+            label,
+          )
+        ) {
+          collectTimingClaimsFromText(valueCells, true);
+        } else if (
           /(?:期末(?:总)?资金|期末(?:总)?权益|最终(?:总)?资金|最终(?:总)?权益|终值资金|终值权益|final\s*(?:equity|capital)|ending\s*(?:equity|capital))/i.test(
             label,
           ) &&
@@ -1724,6 +1763,12 @@ export function auditReportTraceability(
 
     activeHeaders = null;
     const cleanLine = stripMd(rawLine);
+    collectTimingClaimsFromText(
+      cleanLine,
+      /(?:执行时机|成交时点|成交方式|成交基准|execution\s*timing|fill\s*basis)\s*[:：=]/i.test(
+        cleanLine,
+      ),
+    );
     if (/^\s*#{1,6}\s+/.test(rawLine)) {
       if (/(?:最大回撤|drawdown)/i.test(cleanLine)) {
         inDrawdownSection =
@@ -2518,6 +2563,29 @@ export function auditReportTraceability(
         Math.max(1.0, Math.abs(bt.benchmark.finalEquity) * 0.001),
         benchmarkFinalEquityClaims,
       ),
+    );
+  }
+  if (executionTimingClaims.length > 0) {
+    const timingLabel = (t: "t1_close" | "t1_open"): string =>
+      t === "t1_open" ? "T+1 Open" : "T+1 Close";
+    const expectedTiming = bt.config.executionTiming;
+    const expectedLabel = timingLabel(expectedTiming);
+    const wrongTiming = executionTimingClaims.find((t) => t !== expectedTiming);
+    metricChecks.push(
+      wrongTiming !== undefined
+        ? {
+            label: "Execution Timing",
+            expected: expectedLabel,
+            foundInReport: false,
+            claimed: timingLabel(wrongTiming),
+            mismatchDetail: `待复核: Execution Timing claimed ${timingLabel(wrongTiming)}, ledger is ${expectedLabel}`,
+          }
+        : {
+            label: "Execution Timing",
+            expected: expectedLabel,
+            foundInReport: true,
+            claimed: expectedLabel,
+          },
     );
   }
 

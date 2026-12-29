@@ -565,4 +565,49 @@ describe("Market Research Workbench HTTP handler", () => {
       )?.foundInReport,
     ).toBe(false);
   });
+
+  it("flags mismatched execution timing (T+1 Open vs T+1 Close) via /agent/report while passing accurate timing", async () => {
+    const baseReport = [
+      "# 中证全指 20/60 SMA 策略复盘（T+1 Close）",
+      "* **执行时机**：信号确认后 T+1 收盘价成交 (T+1 Close)",
+      "| 指标 | 策略 | 基准 |",
+      "|---|---|---|",
+      "| 累计收益率 | -8.14% | +88.44% |",
+      "| 最大回撤 | -59.82% | -57.85% |",
+      "| 最大回撤峰谷 | 2015-06-12 -> 2025-04-07 | 2015-06-12 -> 2018-10-18 |",
+      "| 上涨段占比 | 33.3% (12/36) | N/A |",
+    ].join("\n");
+
+    const runCase = async (replyText: string) => {
+      const dir = await mkdtemp(path.join(tmpdir(), "mr-wb-timing-"));
+      tempDirs.push(dir);
+      const host = createMockHost(dir, () => replyText);
+      const handler = createWorkbenchHandler(host);
+      await handler.handle(req("POST", "/presets/dsh-ch10", {}));
+      const res = await handler.handle(
+        req("POST", "/agent/report", { language: "zh" }),
+      );
+      expect(res.status).toBe(200);
+      return (res.body as { report: { traceability: any } }).report
+        .traceability;
+    };
+
+    const ok = await runCase(baseReport);
+    expect(ok.passed).toBe(true);
+    expect(ok.scorePct).toBe(100);
+
+    const bad = await runCase(
+      baseReport.replace(
+        "信号确认后 T+1 收盘价成交 (T+1 Close)",
+        "信号确认后 T+1 开盘价成交 (T+1 Open)",
+      ),
+    );
+    expect(bad.passed).toBe(false);
+    expect(bad.scorePct).toBeLessThan(100);
+    expect(
+      bad.metricChecks.find(
+        (m: { label: string }) => m.label === "Execution Timing",
+      )?.foundInReport,
+    ).toBe(false);
+  });
 });
