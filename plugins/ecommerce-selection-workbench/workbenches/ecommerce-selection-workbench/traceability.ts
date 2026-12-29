@@ -525,22 +525,27 @@ function parseReportStatements(
     const isSubBullet =
       activeParentSku !== null &&
       !isPortfolioSummaryBullet &&
+      lineSkus.length === 0 &&
       (indent > activeParentIndent ||
-        (activeParentIndent === -2 && isBulletLine && lineSkus.length === 0));
+        (activeParentIndent === -2 && isBulletLine));
 
     const inheritedSku = isSubBullet ? activeParentSku : activeHeadingSku;
 
-    // Track single-SKU prose introductions (bold headers OR plain prose paragraphs such as
-    // "主推 SKU-105..." followed by "- 促销价 9.99 元") as well as single-SKU parent bullets.
+    // Track the most recent explicit single-SKU parent:
+    // - A non-bullet line mentioning one SKU (e.g. "主推 SKU-105...") binds following top-level bullets;
+    // - Any bullet mentioning a single SKU (e.g. "- 备选 SKU-101：") ALWAYS becomes the new parent
+    //   for its indented child bullets, even immediately after a different SKU's prose paragraph.
     if (lineSingleSku && !isBulletLine) {
       activeParentSku = lineSingleSku;
       activeParentIndent = -2; // followed by top-level bullets
-    } else if (lineSingleSku && isBulletLine && !isSubBullet) {
+    } else if (lineSingleSku && isBulletLine) {
       activeParentSku = lineSingleSku;
       activeParentIndent = indent;
     } else if (
+      lineSkus.length > 1 ||
       isPortfolioSummaryBullet ||
-      (!isSubBullet && indent <= activeParentIndent)
+      (!isSubBullet && indent <= activeParentIndent) ||
+      (!isSubBullet && !isBulletLine)
     ) {
       activeParentSku = null;
       activeParentIndent = -1;

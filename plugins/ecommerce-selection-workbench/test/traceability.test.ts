@@ -873,4 +873,51 @@ describe("traceability ledger & report citation auditor", () => {
       expect(skuCite?.detail).toContain("Post-Promo Unit GP");
     }
   });
+
+  it("binds nested sub-bullets to the most recent explicit parent SKU bullet (SKU-101 after SKU-105 prose)", async () => {
+    const { dataset, analysis } = await loadFixture();
+    const risk = analysis.products.find(
+      (p) => p.productId === analysis.portfolio.highestRiskSkuId,
+    )!;
+    const runnerUp = analysis.products[1];
+
+    const baseLines = [
+      `组合加权毛利率为 ${(analysis.portfolio.weightedGrossMarginRate * 100).toFixed(2)}%。`,
+      `30 日总 GMV 为 ${analysis.portfolio.totalGmv30d.toFixed(2)}，总毛利 ${analysis.portfolio.totalGrossProfit30d.toFixed(2)}。`,
+      `高风险预警款为 ${risk.productId}（退货率 ${(risk.returnRate * 100).toFixed(1)}%），次选款 ${runnerUp.productId}（毛利率 ${(runnerUp.grossMarginRate * 100).toFixed(2)}%）。`,
+      "主推 SKU-105（原始第 6 行，评价 R-025）毛利率 68.07%，毛利保本增幅 +28.27%，保本销量 1,437 件。",
+    ];
+
+    // Positive: SKU-101's own accurate metrics under "- 备选 SKU-101：" MUST pass at 100%
+    const okSwitched = [
+      ...baseLines,
+      "- 备选 SKU-101：",
+      "  - 促销价 254.15 元",
+      "  - 折后单位毛利 146.15 元",
+    ].join("\n");
+    const okAudit = auditReportTraceability(okSwitched, dataset, analysis);
+    expect(okAudit.passed).toBe(true);
+    expect(okAudit.scorePct).toBe(100);
+    expect(okAudit.citations.find((c) => c.token === "SKU-101")?.verified).toBe(
+      true,
+    );
+    expect(okAudit.citations.find((c) => c.token === "SKU-105")?.verified).toBe(
+      true,
+    );
+
+    // Negative: putting SKU-105's numbers (101.15 / 63.15) under "- 备选 SKU-101：" MUST fail on SKU-101
+    const badSwitched = [
+      ...baseLines,
+      "- 备选 SKU-101：",
+      "  - 促销价 101.15 元",
+      "  - 折后单位毛利 63.15 元",
+    ].join("\n");
+    const badAudit = auditReportTraceability(badSwitched, dataset, analysis);
+    expect(badAudit.passed).toBe(false);
+    expect(badAudit.scorePct).toBeLessThan(100);
+    const sku101Cite = badAudit.citations.find((c) => c.token === "SKU-101");
+    expect(sku101Cite?.verified).toBe(false);
+    expect(sku101Cite?.detail).toContain("Promo Price");
+    expect(sku101Cite?.detail).toContain("Post-Promo Unit GP");
+  });
 });
