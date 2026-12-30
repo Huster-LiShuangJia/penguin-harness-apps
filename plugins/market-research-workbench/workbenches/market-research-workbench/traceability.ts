@@ -1177,6 +1177,8 @@ export function auditReportTraceability(
   const backtestEndDateClaims: string[] = [];
   const currentRegimeClaims: Array<"BULL" | "BEAR" | "NEUTRAL"> = [];
   const currentPositionClaims: Array<"LONG" | "CASH"> = [];
+  const datasetSymbolClaims: string[] = [];
+  const datasetAssetMismatchClaims: string[] = [];
   const CONTRAST_TIMING_PREFIX_RE =
     /(?:相比|对比|而非|而不是|区别于|不同于|而非采用|vs\.?|versus|compared\s+(?:to|with)|rather\s+than|instead\s+of|\bnot\b)\s*$/i;
   const collectTimingClaimsFromText = (
@@ -1221,9 +1223,84 @@ export function auditReportTraceability(
     const isContrasted = (idx: number): boolean =>
       CONTRAST_TIMING_PREFIX_RE.test(text.slice(Math.max(0, idx - 18), idx));
 
-    // 1. Initial Capital
+    // 0. Dataset Symbol & Asset Name (on titles or explicit asset declaration lines)
+    const isAssetContext =
+      /(?:标的资产|标的指数|标的|资产代码|基准指数|\bsymbol\b|\bticker\b|\basset\b|\bindex\b|策略投研复盘报告|量化投研复盘报告|策略复盘)/i.test(
+        text,
+      );
+    if (isAssetContext) {
+      const symRe = /\b(?:\d{6}\.(?:SH|SZ|CSI|BJ|HK)|(?:SH|SZ|BJ)\d{6})\b/gi;
+      for (const m of text.matchAll(symRe)) {
+        if (isContrasted(m.index ?? 0)) continue;
+        datasetSymbolClaims.push(m[0].toUpperCase());
+      }
+      const KNOWN_CN_INDICES: Array<{
+        name: string;
+        re: RegExp;
+        symbolHints: string[];
+      }> = [
+        {
+          name: "沪深300",
+          re: /沪深\s*300|\bCSI\s*300\b/i,
+          symbolHints: ["000300", "399300", "沪深300", "CSI 300"],
+        },
+        {
+          name: "中证全指",
+          re: /中证全指|\bCSI\s*All[\s-]*Share\b/i,
+          symbolHints: ["000985", "中证全指", "CSI ALL"],
+        },
+        {
+          name: "中证500",
+          re: /中证\s*500|\bCSI\s*500\b/i,
+          symbolHints: ["000905", "399905", "中证500", "CSI 500"],
+        },
+        {
+          name: "中证1000",
+          re: /中证\s*1000|\bCSI\s*1000\b/i,
+          symbolHints: ["000852", "中证1000", "CSI 1000"],
+        },
+        {
+          name: "上证指数",
+          re: /上证(?:综指|综合指数|指数)|\bSSE\s*Composite\b/i,
+          symbolHints: ["000001.SH", "SH000001", "上证"],
+        },
+        {
+          name: "创业板指",
+          re: /创业板指|\bChiNext\b/i,
+          symbolHints: ["399006", "创业板"],
+        },
+        {
+          name: "科创50",
+          re: /科创\s*50|\bSTAR\s*50\b/i,
+          symbolHints: ["000688", "科创50"],
+        },
+        {
+          name: "标普500",
+          re: /标普\s*500|\bS&P\s*500\b/i,
+          symbolHints: ["SPX", "SPY", "GSPC", "500"],
+        },
+        {
+          name: "纳斯达克100",
+          re: /纳斯达克\s*100|\bNASDAQ\s*100\b|\bNDX\b/i,
+          symbolHints: ["NDX", "QQQ", "NASDAQ"],
+        },
+      ];
+      const ledgerHay = `${bt.symbol} ${bt.datasetName}`.toUpperCase();
+      for (const idxSpec of KNOWN_CN_INDICES) {
+        const m = idxSpec.re.exec(text);
+        if (!m || isContrasted(m.index ?? 0)) continue;
+        const matchesLedger = idxSpec.symbolHints.some((h) =>
+          ledgerHay.includes(h.toUpperCase()),
+        );
+        if (!matchesLedger) {
+          datasetAssetMismatchClaims.push(m[0].trim());
+        }
+      }
+    }
+
+    // 1. Initial Capital (supports optional unit inside label parentheses, e.g. "初始资金（元）：900,000")
     const initCapRe =
-      /(?:初始资金|初始本金|起始资金|本金规模|\binitial\s*(?:capital|cash)\b|\bstarting\s*(?:capital|cash)\b)\s*(?:为|是|设为|设定为|:|：|=|\bis\b|\bof\b)?\s*(?:¥|￥|\$|RMB|CNY)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万)?/gi;
+      /(?:初始资金|初始本金|起始资金|本金规模|\binitial\s*(?:capital|cash)\b|\bstarting\s*(?:capital|cash)\b)\s*(?:[（(]\s*(?:元|万元|万|RMB|CNY|USD|\$|¥|￥)\s*[)）])?\s*(?:为|是|设为|设定为|:|：|=|\bis\b|\bof\b)?\s*(?:¥|￥|\$|RMB|CNY)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万)?/gi;
     for (const m of text.matchAll(initCapRe)) {
       if (isContrasted(m.index ?? 0)) continue;
       const raw = parseNumClaim(m[1]);
@@ -1259,6 +1336,13 @@ export function auditReportTraceability(
       const v = m[2] ? parseBpsClaim(m[2], m[1]) : parseBpsClaim(m[3], m[4]);
       if (v !== null) commissionBpsClaims.push(v);
     }
+    const commLabelUnitRe =
+      /(?:单边)?(?:交易佣金|佣金|手续费|\bcommission(?:\s*rate)?\b)\s*(?:率|费率)?\s*[（(]\s*(bps|bp|基点|%|％)\s*[)）]\s*(?:为|是|设为|各为?|约|:|：|=|\bis\b|\bof\b)?\s*(\d+(?:\.\d+)?)/gi;
+    for (const m of text.matchAll(commLabelUnitRe)) {
+      if (isContrasted(m.index ?? 0)) continue;
+      const v = parseBpsClaim(m[2], m[1]);
+      if (v !== null) commissionBpsClaims.push(v);
+    }
     if (/(?:免佣金|零佣金|无佣金|\bzero\s+commission\b)/i.test(text)) {
       commissionBpsClaims.push(0);
     }
@@ -1270,24 +1354,41 @@ export function auditReportTraceability(
       const v = m[2] ? parseBpsClaim(m[2], m[1]) : parseBpsClaim(m[3], m[4]);
       if (v !== null) slippageBpsClaims.push(v);
     }
+    const slipLabelUnitRe =
+      /(?:单边)?(?:滑点|\bslippage\b)\s*(?:率|假设)?\s*[（(]\s*(bps|bp|基点|%|％)\s*[)）]\s*(?:为|是|设为|各为?|约|:|：|=|\bis\b|\bof\b)?\s*(\d+(?:\.\d+)?)/gi;
+    for (const m of text.matchAll(slipLabelUnitRe)) {
+      if (isContrasted(m.index ?? 0)) continue;
+      const v = parseBpsClaim(m[2], m[1]);
+      if (v !== null) slippageBpsClaims.push(v);
+    }
+    const combinedLabelUnitRe =
+      /(?:(?:单边)?(?:佣金|手续费|commission)\s*(?:[、,，/]|和|与|及|\band\b)\s*(?:单边)?(?:滑点|slippage)|(?:单边)?(?:滑点|slippage)\s*(?:[、,，/]|和|与|及|\band\b)\s*(?:单边)?(?:佣金|手续费|commission))\s*[（(]\s*(bps|bp|基点|%|％)\s*[)）]\s*(?:为|是|均为|设为|各为?|均|各|:|：|=|\bis\b|\bare\b)?\s*(\d+(?:\.\d+)?)/gi;
+    for (const m of text.matchAll(combinedLabelUnitRe)) {
+      if (isContrasted(m.index ?? 0)) continue;
+      const v = parseBpsClaim(m[2], m[1]);
+      if (v !== null) {
+        commissionBpsClaims.push(v);
+        slippageBpsClaims.push(v);
+      }
+    }
     if (/(?:零滑点|无滑点|\bzero\s+slippage\b)/i.test(text)) {
       slippageBpsClaims.push(0);
     }
 
-    // 3. Short / Long MA periods (individual labels + explicit MA/周期 N/M pairs)
+    // 3. Short / Long MA periods (individual labels + unit-in-label + explicit MA/周期 N/M pairs; accept 0 to flag invalid 0-day claims)
     const shortRe =
-      /(?:短(?:期|均线)?周期|短期均线(?:周期)?|\bshort\s*(?:ma\s*)?(?:period|window)\b|\bfast\s*(?:ma\s*)?(?:period|window)\b)\s*(?:为|是|设为|:|：|=|\bis\b|\bof\b)?\s*(\d{1,3})\s*(?:日|天|根|bars?|days?)?/gi;
+      /(?:短(?:期|均线)?周期|短期均线(?:周期)?|\bshort\s*(?:ma\s*)?(?:period|window)\b|\bfast\s*(?:ma\s*)?(?:period|window)\b)\s*(?:[（(]\s*(?:日|天|根|bars?|days?)\s*[)）])?\s*(?:为|是|设为|:|：|=|\bis\b|\bof\b)?\s*(\d{1,3})\s*(?:日|天|根|bars?|days?)?/gi;
     for (const m of text.matchAll(shortRe)) {
       if (isContrasted(m.index ?? 0)) continue;
       const v = parseIntClaim(m[1]);
-      if (v !== null && v > 0) shortPeriodClaims.push(v);
+      if (v !== null && v >= 0) shortPeriodClaims.push(v);
     }
     const longRe =
-      /(?:长(?:期|均线)?周期|长期均线(?:周期)?|\blong\s*(?:ma\s*)?(?:period|window)\b|\bslow\s*(?:ma\s*)?(?:period|window)\b)\s*(?:为|是|设为|:|：|=|\bis\b|\bof\b)?\s*(\d{1,3})\s*(?:日|天|根|bars?|days?)?/gi;
+      /(?:长(?:期|均线)?周期|长期均线(?:周期)?|\blong\s*(?:ma\s*)?(?:period|window)\b|\bslow\s*(?:ma\s*)?(?:period|window)\b)\s*(?:[（(]\s*(?:日|天|根|bars?|days?)\s*[)）])?\s*(?:为|是|设为|:|：|=|\bis\b|\bof\b)?\s*(\d{1,3})\s*(?:日|天|根|bars?|days?)?/gi;
     for (const m of text.matchAll(longRe)) {
       if (isContrasted(m.index ?? 0)) continue;
       const v = parseIntClaim(m[1]);
-      if (v !== null && v > 0) longPeriodClaims.push(v);
+      if (v !== null && v >= 0) longPeriodClaims.push(v);
     }
     const pairPrefixRe =
       /(?:短长周期|短\s*[/／]\s*长周期|均线周期|均线参数|双均线(?:参数|周期)?|\b(?:SMA|EMA|Dual\s*MA)\b|\b(?:short\s*\/\s*long|fast\s*\/\s*slow)\s*(?:periods?|windows?)?\b)\s*(?:为|是|设为|:|：|=|[(（])?\s*(\d{1,3})\s*[/／]\s*(\d{1,3})(?!\s*%)/gi;
@@ -1295,7 +1396,7 @@ export function auditReportTraceability(
       if (isContrasted(m.index ?? 0)) continue;
       const s = parseIntClaim(m[1]);
       const l = parseIntClaim(m[2]);
-      if (s !== null && l !== null && s > 0 && l > 0) {
+      if (s !== null && l !== null && s >= 0 && l >= 0) {
         shortPeriodClaims.push(s);
         longPeriodClaims.push(l);
       }
@@ -1306,7 +1407,7 @@ export function auditReportTraceability(
       if (isContrasted(m.index ?? 0)) continue;
       const s = parseIntClaim(m[1]);
       const l = parseIntClaim(m[2]);
-      if (s !== null && l !== null && s > 0 && l > 0) {
+      if (s !== null && l !== null && s >= 0 && l >= 0) {
         shortPeriodClaims.push(s);
         longPeriodClaims.push(l);
       }
@@ -1397,12 +1498,12 @@ export function auditReportTraceability(
       }
     }
 
-    // 7. Risk-Free Rate
+    // 7. Risk-Free Rate (supports both "无风险利率：2%" and "无风险利率（%）：2")
     for (const m of text.matchAll(
-      /(?:无风险利率|\brisk[-\s]?free\s*rate\b)\s*(?:为|是|设为|:|：|=|\bis\b)?\s*(\d+(?:\.\d+)?)\s*%/gi,
+      /(?:无风险利率|\brisk[-\s]?free\s*rate\b)\s*(?:(?:[（(]\s*[%％]\s*[)）])\s*(?:为|是|设为|:|：|=|\bis\b)?\s*(\d+(?:\.\d+)?)|(?:为|是|设为|:|：|=|\bis\b)?\s*(\d+(?:\.\d+)?)\s*[%％])/gi,
     )) {
       if (isContrasted(m.index ?? 0)) continue;
-      const v = parseNumClaim(m[1]);
+      const v = parseNumClaim(m[1] ?? m[2]);
       if (v !== null) riskFreeRatePctClaims.push(v);
     }
 
@@ -1895,7 +1996,7 @@ export function auditReportTraceability(
             if (v !== null) totalTradesClaims.push(v);
           }
         } else if (
-          /(?:平均持有(?:天数|时长|周期|日数)|avg\.?\s+holding\s+days?|average\s+holding\s+(?:days?|period))/i.test(
+          /(?:平均(?:持有|持仓)(?:天数|时长|周期|日数)|avg\.?\s+holding\s+days?|average\s+holding\s+(?:days?|period))/i.test(
             label,
           )
         ) {
@@ -1981,6 +2082,12 @@ export function auditReportTraceability(
             if (v !== null) slippageBpsClaims.push(v);
           }
         } else if (
+          /(?:标的资产|标的指数|标的|资产代码|\bsymbol\b|\bticker\b|\basset\b)/i.test(
+            label,
+          )
+        ) {
+          collectConfigClaimsFromText(`标的资产：${valueCells}`);
+        } else if (
           /(?:短(?:期|均线)?周期|short\s*(?:ma\s*)?(?:period|window)|fast\s*(?:ma\s*)?(?:period|window))/i.test(
             label,
           )
@@ -1988,7 +2095,7 @@ export function auditReportTraceability(
           const pm = /(\d{1,3})/.exec(valueCells);
           if (pm) {
             const v = parseIntClaim(pm[1]);
-            if (v !== null && v > 0) shortPeriodClaims.push(v);
+            if (v !== null && v >= 0) shortPeriodClaims.push(v);
           }
         } else if (
           /(?:长(?:期|均线)?周期|long\s*(?:ma\s*)?(?:period|window)|slow\s*(?:ma\s*)?(?:period|window))/i.test(
@@ -1998,7 +2105,7 @@ export function auditReportTraceability(
           const pm = /(\d{1,3})/.exec(valueCells);
           if (pm) {
             const v = parseIntClaim(pm[1]);
-            if (v !== null && v > 0) longPeriodClaims.push(v);
+            if (v !== null && v >= 0) longPeriodClaims.push(v);
           }
         } else if (/(?:均线类型|ma\s*type)/i.test(label)) {
           collectConfigClaimsFromText(`均线类型：${valueCells}`);
@@ -2364,7 +2471,7 @@ export function auditReportTraceability(
           }
 
           const avgHoldRe =
-            /(?:平均持有(?:天数|时长|周期|日数)|\bavg\.?\s+holding\s+days?\b|\baverage\s+holding\s+(?:days?|period)\b)\s*(?:为|是|约|约为|达|:|：|=|\bis\b|\bof\b)?\s*(\d+(?:\.\d+)?)(?!\s*%)/gi;
+            /(?:平均(?:持有|持仓)(?:天数|时长|周期|日数)|\bavg\.?\s+holding\s+days?\b|\baverage\s+holding\s+(?:days?|period)\b)\s*(?:为|是|约|约为|达|:|：|=|\bis\b|\bof\b)?\s*(\d+(?:\.\d+)?)(?!\s*%)/gi;
           for (const m of clause.matchAll(avgHoldRe)) {
             const v = parseNumClaim(m[1]);
             if (v !== null) avgHoldingDaysClaims.push(v);
@@ -3180,6 +3287,35 @@ export function auditReportTraceability(
           },
     );
   }
+  if (datasetSymbolClaims.length > 0) {
+    const expectedSym = bt.symbol.toUpperCase();
+    const wrong = datasetSymbolClaims.find((s) => s !== expectedSym);
+    metricChecks.push(
+      wrong !== undefined
+        ? {
+            label: "Dataset Symbol",
+            expected: bt.symbol,
+            foundInReport: false,
+            claimed: wrong,
+            mismatchDetail: `待复核: Dataset Symbol claimed ${wrong}, ledger is ${bt.symbol}`,
+          }
+        : {
+            label: "Dataset Symbol",
+            expected: bt.symbol,
+            foundInReport: true,
+            claimed: bt.symbol,
+          },
+    );
+  }
+  if (datasetAssetMismatchClaims.length > 0) {
+    metricChecks.push({
+      label: "Dataset Asset",
+      expected: `${bt.datasetName} (${bt.symbol})`,
+      foundInReport: false,
+      claimed: datasetAssetMismatchClaims[0],
+      mismatchDetail: `待复核: Dataset Asset claimed ${datasetAssetMismatchClaims[0]}, ledger is ${bt.datasetName} (${bt.symbol})`,
+    });
+  }
 
   // Per-holding-segment (H-NNN) date & return verification across Markdown tables and prose
   const segMismatches = new Map<string, string[]>();
@@ -3204,7 +3340,7 @@ export function auditReportTraceability(
   const SEG_PCT_GLOBAL_RE = /([+−-]?\s*\d+(?:\.\d+)?)\s*%/g;
 
   const SEG_HOLD_DAYS_RE =
-    /(?:持有(?:天数|时长|周期|期)?(?:仅|仅有|共|共计|长达|约|约为|为|是|:|：|=)?\s*(\d+(?:,\d{3})*)\s*(?:个?交易日|天|日)|\bholding\s+(?:days?|period)\s*(?:of|is|=|:)?\s*(\d+(?:,\d{3})*)\s*(?:trading\s+)?(?:days?|d\b)|\b(\d+(?:,\d{3})*)\s*(?:trading\s+)?days?\s+held\b)/gi;
+    /(?:(?:持有|持仓|持股)(?:天数|时长|周期|期)?(?:仅|仅有|共|共计|长达|约|约为|为|是|:|：|=)?\s*(\d+(?:,\d{3})*)\s*(?:个?交易日|天|日)|\b(?:holding\s+(?:days?|period)|held(?:\s+for)?)\s*(?:of|is|=|:)?\s*(\d+(?:,\d{3})*)\s*(?:trading\s+)?(?:days?|d\b)|\b(\d+(?:,\d{3})*)\s*(?:trading\s+)?days?\s+held\b)/gi;
 
   const verifySegmentSpan = (
     segId: string,

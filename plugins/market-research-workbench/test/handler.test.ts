@@ -667,4 +667,65 @@ describe("Market Research Workbench HTTP handler", () => {
     expect(badPeriods.passed).toBe(false);
     expect(badPeriods.scorePct).toBeLessThan(100);
   });
+
+  it("flags unit-in-label costs, zero period, wrong asset symbol, and 持仓天数 via /agent/report", async () => {
+    const baseReport = [
+      "# 中证全指 (000985.CSI) 20/60 SMA 策略复盘（T+1 Close）",
+      "**标的资产**：中证全指 (000985.CSI)",
+      "## 1. 数据与规则口径",
+      "* 均线类型：简单移动平均线 (SMA)",
+      "* 短周期：20 日",
+      "* 长周期：60 日",
+      "* 执行时机：信号确认后 T+1 收盘价成交 (T+1 Close)",
+      "* 初始资金：100,000 元",
+      "* 交易成本：佣金（bps）：0，滑点（bps）：0",
+      "### H-005",
+      "* 持有区间：2013-05-22 至 2013-06-28，收益率 -14.67%，持仓 24 天。",
+      "| 指标 | 策略 | 基准 |",
+      "|---|---|---|",
+      "| 累计收益率 | -8.14% | +88.44% |",
+      "| 最大回撤 | -59.82% | -57.85% |",
+      "| 最大回撤峰谷 | 2015-06-12 -> 2025-04-07 | 2015-06-12 -> 2018-10-18 |",
+      "| 上涨段占比 | 33.3% (12/36) | N/A |",
+    ].join("\n");
+
+    const runCase = async (replyText: string) => {
+      const dir = await mkdtemp(path.join(tmpdir(), "mr-wb-unit-"));
+      tempDirs.push(dir);
+      const host = createMockHost(dir, () => replyText);
+      const handler = createWorkbenchHandler(host);
+      await handler.handle(req("POST", "/presets/dsh-ch10", {}));
+      const res = await handler.handle(
+        req("POST", "/agent/report", { language: "zh" }),
+      );
+      expect(res.status).toBe(200);
+      return (res.body as { report: { traceability: any } }).report
+        .traceability;
+    };
+
+    const ok = await runCase(baseReport);
+    expect(ok.passed).toBe(true);
+    expect(ok.scorePct).toBe(100);
+
+    for (const mutated of [
+      baseReport.replace(
+        "佣金（bps）：0，滑点（bps）：0",
+        "佣金（bps）：99，滑点（bps）：99",
+      ),
+      baseReport.replace(
+        "佣金（bps）：0，滑点（bps）：0",
+        "Commission (bps): 99, Slippage (bps): 99",
+      ),
+      baseReport.replace("短周期：20 日", "短周期：0 日"),
+      baseReport.replace(
+        "**标的资产**：中证全指 (000985.CSI)",
+        "**标的资产**：沪深 300（000300.SH）",
+      ),
+      baseReport.replace("持仓 24 天", "持仓 999 天"),
+    ]) {
+      const bad = await runCase(mutated);
+      expect(bad.passed).toBe(false);
+      expect(bad.scorePct).toBeLessThan(100);
+    }
+  });
 });

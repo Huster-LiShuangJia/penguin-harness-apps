@@ -964,4 +964,110 @@ describe("Report traceability auditor & Agent JSON extraction", () => {
         ?.foundInReport,
     ).toBe(false);
   });
+
+  it("catches unit-in-label costs, zero short period, mismatched asset symbol/name, and 持仓天数 drift", async () => {
+    const bt = await buildBacktest();
+    const baseReport = [
+      "# 中证全指 (CSI All Share)（000985.CSI）20/60 SMA 策略投研复盘报告（T+1 Close）",
+      "**标的资产**：中证全指 (000985.CSI)",
+      "## 1. 数据与规则口径",
+      "* 均线类型：简单移动平均线 (SMA)",
+      "* 短周期：20 日",
+      "* 长周期：60 日",
+      "* 执行时机：信号确认后 T+1 收盘价成交 (T+1 Close)",
+      "* 初始资金：100,000 元",
+      "* 交易成本：佣金（bps）：0，滑点（bps）：0",
+      "### H-005",
+      "* 持有区间：2013-05-22 至 2013-06-28，收益率 -14.67%，持仓 24 天。",
+      "| 指标 | 策略 | 基准 |",
+      "|---|---|---|",
+      "| 累计收益率 | -8.14% | +88.44% |",
+      "| 最大回撤 | -59.82% | -57.85% |",
+      "| 最大回撤峰谷 | 2015-06-12 -> 2025-04-07 | 2015-06-12 -> 2018-10-18 |",
+      "| 上涨段占比 | 33.3% (12/36) | N/A |",
+    ].join("\n");
+
+    const okZh = auditReportTraceability(baseReport, bt);
+    expect(okZh.passed).toBe(true);
+    expect(okZh.scorePct).toBe(100);
+
+    // 1. Unit in label (ZH): 佣金（bps）：99，滑点（bps）：99
+    const badZhUnit = auditReportTraceability(
+      baseReport.replace(
+        "佣金（bps）：0，滑点（bps）：0",
+        "佣金（bps）：99，滑点（bps）：99",
+      ),
+      bt,
+    );
+    expect(badZhUnit.passed).toBe(false);
+    expect(badZhUnit.scorePct).toBeLessThan(100);
+    expect(
+      badZhUnit.metricChecks.find((m) => m.label === "Commission (bps)")
+        ?.foundInReport,
+    ).toBe(false);
+    expect(
+      badZhUnit.metricChecks.find((m) => m.label === "Slippage (bps)")
+        ?.foundInReport,
+    ).toBe(false);
+
+    // 2. Unit in label (EN): Commission (bps): 99, Slippage (bps): 99
+    const okEnUnit = auditReportTraceability(
+      baseReport.replace(
+        "佣金（bps）：0，滑点（bps）：0",
+        "Commission (bps): 0, Slippage (bps): 0",
+      ),
+      bt,
+    );
+    expect(okEnUnit.passed).toBe(true);
+    expect(okEnUnit.scorePct).toBe(100);
+
+    const badEnUnit = auditReportTraceability(
+      baseReport.replace(
+        "佣金（bps）：0，滑点（bps）：0",
+        "Commission (bps): 99, Slippage (bps): 99",
+      ),
+      bt,
+    );
+    expect(badEnUnit.passed).toBe(false);
+    expect(badEnUnit.scorePct).toBeLessThan(100);
+
+    // 3. Zero short period: 短周期：0 日
+    const badZeroPeriod = auditReportTraceability(
+      baseReport.replace("短周期：20 日", "短周期：0 日"),
+      bt,
+    );
+    expect(badZeroPeriod.passed).toBe(false);
+    expect(
+      badZeroPeriod.metricChecks.find((m) => m.label === "Short Period")
+        ?.foundInReport,
+    ).toBe(false);
+
+    // 4. Mismatched asset & symbol: 沪深 300（000300.SH）
+    const badAsset = auditReportTraceability(
+      baseReport.replace(
+        "**标的资产**：中证全指 (000985.CSI)",
+        "**标的资产**：沪深 300（000300.SH）",
+      ),
+      bt,
+    );
+    expect(badAsset.passed).toBe(false);
+    expect(
+      badAsset.metricChecks.find((m) => m.label === "Dataset Symbol")
+        ?.foundInReport,
+    ).toBe(false);
+    expect(
+      badAsset.metricChecks.find((m) => m.label === "Dataset Asset")
+        ?.foundInReport,
+    ).toBe(false);
+
+    // 5. Segment holding days with 持仓 wording: 持仓 999 天
+    const badHold = auditReportTraceability(
+      baseReport.replace("持仓 24 天", "持仓 999 天"),
+      bt,
+    );
+    expect(badHold.passed).toBe(false);
+    expect(badHold.citations.find((c) => c.token === "H-005")?.verified).toBe(
+      false,
+    );
+  });
 });
