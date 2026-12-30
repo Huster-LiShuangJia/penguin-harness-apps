@@ -920,4 +920,61 @@ describe("traceability ledger & report citation auditor", () => {
     expect(sku101Cite?.detail).toContain("Promo Price");
     expect(sku101Cite?.detail).toContain("Post-Promo Unit GP");
   });
+
+  it("restores outer parent SKU when dedenting out of nested sub-bullet SKU lists", async () => {
+    const { dataset, analysis } = await loadFixture();
+    const risk = analysis.products.find(
+      (p) => p.productId === analysis.portfolio.highestRiskSkuId,
+    )!;
+    const runnerUp = analysis.products[1];
+
+    const baseLines = [
+      `组合加权毛利率为 ${(analysis.portfolio.weightedGrossMarginRate * 100).toFixed(2)}%。`,
+      `30 日总 GMV 为 ${analysis.portfolio.totalGmv30d.toFixed(2)}，总毛利 ${analysis.portfolio.totalGrossProfit30d.toFixed(2)}。`,
+      `高风险预警款为 ${risk.productId}（退货率 ${(risk.returnRate * 100).toFixed(1)}%），次选款 ${runnerUp.productId}（毛利率 ${(runnerUp.grossMarginRate * 100).toFixed(2)}%）。`,
+      "主推 SKU-105（原始第 6 行，评价 R-025）毛利率 68.07%，毛利保本增幅 +28.27%，保本销量 1,437 件。",
+    ];
+
+    // Positive: dedented sibling line returns to SKU-105 with accurate 63.15 -> passes 100%
+    const okNestedReturn = [
+      ...baseLines,
+      "- 主推 SKU-105：",
+      "  - 促销价 101.15 元",
+      "  - 对比 SKU-101：",
+      "    - 促销价 254.15 元",
+      "  - 折后单位毛利 63.15 元",
+    ].join("\n");
+    const okAudit = auditReportTraceability(okNestedReturn, dataset, analysis);
+    expect(okAudit.passed).toBe(true);
+    expect(okAudit.scorePct).toBe(100);
+    expect(okAudit.citations.find((c) => c.token === "SKU-105")?.verified).toBe(
+      true,
+    );
+    expect(okAudit.citations.find((c) => c.token === "SKU-101")?.verified).toBe(
+      true,
+    );
+
+    // Negative: dedented sibling line belongs to SKU-105; writing 999 MUST fail on SKU-105
+    const badNestedReturn = [
+      ...baseLines,
+      "- 主推 SKU-105：",
+      "  - 促销价 101.15 元",
+      "  - 对比 SKU-101：",
+      "    - 促销价 254.15 元",
+      "  - 折后单位毛利 999 元",
+    ].join("\n");
+    const badAudit = auditReportTraceability(
+      badNestedReturn,
+      dataset,
+      analysis,
+    );
+    expect(badAudit.passed).toBe(false);
+    expect(badAudit.scorePct).toBeLessThan(100);
+    const sku105Cite = badAudit.citations.find((c) => c.token === "SKU-105");
+    expect(sku105Cite?.verified).toBe(false);
+    expect(sku105Cite?.detail).toContain("Post-Promo Unit GP");
+    expect(
+      badAudit.citations.find((c) => c.token === "SKU-101")?.verified,
+    ).toBe(true);
+  });
 });

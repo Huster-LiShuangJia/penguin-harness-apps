@@ -648,4 +648,65 @@ describe("ecommerce-selection-workbench HTTP handler", () => {
         ?.verified,
     ).toBe(false);
   });
+
+  it("restores outer parent SKU after nested SKU sub-list dedent via /agent/report", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "ecom-wb-sku-stack-"));
+    tempDirs.push(dir);
+    let reply = "";
+    const host = createMockHost(dir, { responder: () => reply });
+    const handler = createWorkbenchHandler(host);
+
+    const stRes = await handler.handle(mkReq("GET", "/state"));
+    const st = stRes.body as {
+      analysis: {
+        products: Array<{
+          productId: string;
+          grossMarginRate: number;
+          returnRate: number;
+        }>;
+        portfolio: {
+          weightedGrossMarginRate: number;
+          totalGmv30d: number;
+          totalGrossProfit30d: number;
+          highestRiskSkuId: string;
+        };
+      };
+    };
+    const risk = st.analysis.products.find(
+      (p) => p.productId === st.analysis.portfolio.highestRiskSkuId,
+    )!;
+    const runnerUp = st.analysis.products[1];
+    const intro = [
+      `组合加权毛利率为 ${(st.analysis.portfolio.weightedGrossMarginRate * 100).toFixed(2)}%。`,
+      `30 日总 GMV 为 ${st.analysis.portfolio.totalGmv30d.toFixed(2)}，总毛利 ${st.analysis.portfolio.totalGrossProfit30d.toFixed(2)}。`,
+      `高风险预警款为 ${risk.productId}（退货率 ${(risk.returnRate * 100).toFixed(1)}%），次选款 ${runnerUp.productId}（毛利率 ${(runnerUp.grossMarginRate * 100).toFixed(2)}%）。`,
+      "主推 SKU-105（原始第 6 行，评价 R-025）毛利率 68.07%，毛利保本增幅 +28.27%，保本销量 1,437 件。",
+    ].join("\n");
+
+    // Accurate dedented SKU-105 post-promo unit GP (63.15) passes at 100%
+    reply = `${intro}\n- 主推 SKU-105：\n  - 促销价 101.15 元\n  - 对比 SKU-101：\n    - 促销价 254.15 元\n  - 折后单位毛利 63.15 元`;
+    const okRes = await handler.handle(
+      mkReq("POST", "/agent/report", { language: "zh" }),
+    );
+    expect(okRes.status).toBe(200);
+    const okAudit = (okRes.body as { report: { traceability: any } }).report
+      .traceability;
+    expect(okAudit.passed).toBe(true);
+    expect(okAudit.scorePct).toBe(100);
+
+    // Wrong dedented SKU-105 post-promo unit GP (999) fails on SKU-105
+    reply = `${intro}\n- 主推 SKU-105：\n  - 促销价 101.15 元\n  - 对比 SKU-101：\n    - 促销价 254.15 元\n  - 折后单位毛利 999 元`;
+    const badRes = await handler.handle(
+      mkReq("POST", "/agent/report", { language: "zh" }),
+    );
+    expect(badRes.status).toBe(200);
+    const badAudit = (badRes.body as { report: { traceability: any } }).report
+      .traceability;
+    expect(badAudit.passed).toBe(false);
+    expect(badAudit.scorePct).toBeLessThan(100);
+    expect(
+      badAudit.citations.find((c: { token: string }) => c.token === "SKU-105")
+        ?.verified,
+    ).toBe(false);
+  });
 });

@@ -382,8 +382,7 @@ function parseReportStatements(
   let appendixLevel = 0;
   let activeHeadingSku: string | null = null;
   let activeHeadingSkuLevel = 0;
-  let activeParentSku: string | null = null;
-  let activeParentIndent = -1;
+  let skuStack: Array<{ indent: number; sku: string | null }> = [];
   let inDedicatedCompetitorSubheading = false;
   let competitorSubheadingLevel = 0;
   let activeHeaders: string[] | null = null;
@@ -391,15 +390,16 @@ function parseReportStatements(
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = line.trim();
-    const indent = line.length - line.trimStart().length;
+    const indent = line
+      .slice(0, line.length - line.trimStart().length)
+      .replace(/\t/g, "  ").length;
     const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
 
     if (headingMatch) {
       const level = headingMatch[1].length;
       const headingText = headingMatch[2];
       activeHeaders = null;
-      activeParentSku = null;
-      activeParentIndent = -1;
+      skuStack = [];
 
       if (APPENDIX_HEADING_RE.test(trimmed)) {
         inAppendix = true;
@@ -447,8 +447,7 @@ function parseReportStatements(
       inAppendix = true;
       appendixLevel = 1;
       activeHeaders = null;
-      activeParentSku = null;
-      activeParentIndent = -1;
+      skuStack = [];
       continue;
     }
 
@@ -456,17 +455,13 @@ function parseReportStatements(
     if (!trimmed) {
       activeHeaders = null;
       // Preserve a prose-introduced SKU across a single blank line so standard Markdown
-      // "主推 SKU-105...\n\n- 促销价 9.99 元" binds bullets to that SKU; clear nested-bullet parents.
-      if (activeParentIndent !== -2) {
-        activeParentSku = null;
-        activeParentIndent = -1;
-      }
+      // "主推 SKU-105...\n\n- 促销价 9.99 元" binds bullets to that SKU; clear bullet-level scopes.
+      skuStack = skuStack.filter((entry) => entry.indent === -2);
       continue;
     }
 
     if (isMdTableRow(line)) {
-      activeParentSku = null;
-      activeParentIndent = -1;
+      skuStack = [];
       if (isMdTableSeparator(line)) continue;
       if (i + 1 < lines.length && isMdTableSeparator(lines[i + 1])) {
         activeHeaders = splitMdTableRow(line);
@@ -522,33 +517,42 @@ function parseReportStatements(
       /^(?:[-*+•]|\d+\.)\s*(?:\*\*)?(?:组合|整体|盘口|全店|总结|结论|portfolio|overall|summary)/i.test(
         trimmed,
       );
+    // Unwind stack frames at or deeper than this bullet/indented line's indentation
+    // so dedenting back to a parent list level restores the enclosing SKU.
+    if (isBulletLine || (indent > 0 && lineSkus.length === 0)) {
+      while (
+        skuStack.length > 0 &&
+        skuStack[skuStack.length - 1].indent >= indent
+      ) {
+        skuStack.pop();
+      }
+    }
+
+    const topFrame = skuStack.length > 0 ? skuStack[skuStack.length - 1] : null;
     const isSubBullet =
-      activeParentSku !== null &&
+      topFrame !== null &&
       !isPortfolioSummaryBullet &&
       lineSkus.length === 0 &&
-      (indent > activeParentIndent ||
-        (activeParentIndent === -2 && isBulletLine));
+      (indent > topFrame.indent || (topFrame.indent === -2 && isBulletLine));
 
-    const inheritedSku = isSubBullet ? activeParentSku : activeHeadingSku;
+    const inheritedSku = isSubBullet
+      ? (topFrame.sku ?? activeHeadingSku)
+      : activeHeadingSku;
 
-    // Track the most recent explicit single-SKU parent:
-    // - A non-bullet line mentioning one SKU (e.g. "主推 SKU-105...") binds following top-level bullets;
-    // - Any bullet mentioning a single SKU (e.g. "- 备选 SKU-101：") ALWAYS becomes the new parent
-    //   for its indented child bullets, even immediately after a different SKU's prose paragraph.
+    // Maintain a stack of enclosing SKU scopes by indentation level:
+    // - Non-bullet single-SKU prose binds following top-level bullets (indent -2);
+    // - Single-SKU bullets push { indent, sku } so deeper children bind to it while
+    //   dedenting pops it and restores the outer parent SKU;
+    // - Multi-SKU bullets push a null-SKU scope frame so their own children don't
+    //   mis-bind to an outer SKU, yet dedenting still restores the outer parent SKU.
     if (lineSingleSku && !isBulletLine) {
-      activeParentSku = lineSingleSku;
-      activeParentIndent = -2; // followed by top-level bullets
+      skuStack = [{ indent: -2, sku: lineSingleSku }];
     } else if (lineSingleSku && isBulletLine) {
-      activeParentSku = lineSingleSku;
-      activeParentIndent = indent;
-    } else if (
-      lineSkus.length > 1 ||
-      isPortfolioSummaryBullet ||
-      (!isSubBullet && indent <= activeParentIndent) ||
-      (!isSubBullet && !isBulletLine)
-    ) {
-      activeParentSku = null;
-      activeParentIndent = -1;
+      skuStack.push({ indent, sku: lineSingleSku });
+    } else if (lineSkus.length > 1 && isBulletLine) {
+      skuStack.push({ indent, sku: null });
+    } else if (isPortfolioSummaryBullet || (!isBulletLine && !isSubBullet)) {
+      skuStack = [];
     }
 
     const sentences = line
