@@ -440,6 +440,49 @@ function parseReportStatements(
       }
 
       if (!inAppendix) mainBodyLines.push(line);
+      // Audit headings that carry explicit numeric claims or review citations (e.g. "### 主推 SKU-105 促销价 9.99 元，用户反馈 R-001")
+      if (/\d/.test(headingText) || /\bR-\d+/i.test(headingText)) {
+        const headingSkuHits = findSkuOccurrencesInText(
+          headingText,
+          knownSkus,
+          knownSkuByUpper,
+        );
+        const uniqueHeadingSkus = [
+          ...new Set(headingSkuHits.map((h) => h.skuId)),
+        ];
+        if (uniqueHeadingSkus.length <= 1) {
+          statements.push({
+            location: `Line ${i + 1} (heading)`,
+            text: headingText,
+            skuId: uniqueHeadingSkus[0] ?? activeHeadingSku,
+            explicitSkusInSentence: uniqueHeadingSkus,
+            isAppendix: inAppendix,
+            hasDedicatedCompetitorContext: inDedicatedCompetitorSubheading,
+          });
+        } else {
+          const boundaries: number[] = [0];
+          for (let k = 0; k < headingSkuHits.length - 1; k++) {
+            const leftEnd = headingSkuHits[k].end;
+            const rightStart = headingSkuHits[k + 1].start;
+            const gap = headingText.slice(leftEnd, rightStart);
+            boundaries.push(leftEnd + findTopLevelSplitIndex(gap));
+          }
+          boundaries.push(headingText.length);
+          for (let k = 0; k < headingSkuHits.length; k++) {
+            const slice = headingText
+              .slice(boundaries[k], boundaries[k + 1])
+              .trim();
+            statements.push({
+              location: `Line ${i + 1} (heading)`,
+              text: slice,
+              skuId: headingSkuHits[k].skuId,
+              explicitSkusInSentence: uniqueHeadingSkus,
+              isAppendix: inAppendix,
+              hasDedicatedCompetitorContext: inDedicatedCompetitorSubheading,
+            });
+          }
+        }
+      }
       continue;
     }
 
@@ -454,9 +497,14 @@ function parseReportStatements(
     if (!inAppendix) mainBodyLines.push(line);
     if (!trimmed) {
       activeHeaders = null;
-      // Preserve a prose-introduced SKU across a single blank line so standard Markdown
-      // "主推 SKU-105...\n\n- 促销价 9.99 元" binds bullets to that SKU; clear bullet-level scopes.
-      skuStack = skuStack.filter((entry) => entry.indent === -2);
+      // Preserve skuStack across blank lines so loose Markdown nested lists such as
+      // "- 备选 SKU-101：\n\n  - 促销价 254.15 元" still bind indented children to SKU-101;
+      // dedented bullets, headings, tables, horizontal rules, and top-level prose unwind/clear the stack.
+      continue;
+    }
+    if (/^[-*_]{3,}$/.test(trimmed)) {
+      activeHeaders = null;
+      skuStack = [];
       continue;
     }
 
@@ -475,11 +523,6 @@ function parseReportStatements(
           ),
         ),
       ];
-      const headerHasDedicatedCompetitor =
-        activeHeaders !== null &&
-        activeHeaders.some(
-          (h) => COMPETITOR_CUE_RE.test(h) && !OWN_CUE_RE.test(h),
-        );
       statements.push({
         location: `Line ${i + 1} (table)`,
         text: line,
@@ -491,8 +534,7 @@ function parseReportStatements(
               : null,
         explicitSkusInSentence: rowSkus,
         isAppendix: inAppendix,
-        hasDedicatedCompetitorContext:
-          inDedicatedCompetitorSubheading || headerHasDedicatedCompetitor,
+        hasDedicatedCompetitorContext: inDedicatedCompetitorSubheading,
         tableCells:
           activeHeaders && activeHeaders.length === cells.length
             ? { headers: activeHeaders, cells }
@@ -698,7 +740,9 @@ function extractSkuMetricClaims(
     const { headers, cells } = stmt.tableCells;
     for (let c = 0; c < headers.length; c++) {
       const h = stripMarkdownFormatting(headers[c]).trim();
-      const rawCell = stripMarkdownFormatting(cells[c]).trim();
+      const rawCell = stripMarkdownFormatting(cells[c])
+        .replace(/−/g, "-")
+        .trim();
       const pctMatch = /([+-]?\d+(?:\.\d+)?)\s*%/.exec(rawCell);
       const numMatch = /([+-]?\d+(?:,\d{3})*(?:\.\d+)?)/.exec(rawCell);
 
@@ -902,6 +946,44 @@ function extractSkuMetricClaims(
           product.unitGrossProfit.toFixed(2),
           numClose(val, product.unitGrossProfit),
         );
+      } else if (
+        !pctMatch &&
+        numMatch &&
+        /(?:折后(?:单位|单件|每件)?净贡献(?:额)?|(?:促销|活动|大促)后?(?:单位|单件|每件)?净贡献(?:额)?|post[- ]?(?:promo\s*)?unit\s*net(?:\s*contribution)?|discounted\s*unit\s*net(?:\s*contribution)?)/i.test(
+          h,
+        ) &&
+        !/(?:折前|促销前|活动前|大促前|pre[- ]?promo|率|margin|保本|break)/i.test(
+          h,
+        )
+      ) {
+        if (sim) {
+          const val = Number(numMatch[1].replace(/,/g, ""));
+          addCheck(
+            "Post-Promo Unit Net",
+            val.toFixed(2),
+            sim.postNetUnitContribution.toFixed(2),
+            numClose(val, sim.postNetUnitContribution),
+          );
+        }
+      } else if (
+        !pctMatch &&
+        numMatch &&
+        /(?:(?:折前|促销前|活动前|大促前|原)?(?:单位|单件|每件)净贡献(?:额)?|pre[- ]?promo\s*unit\s*net(?:\s*contribution)?|unit\s*net\s*contribution)/i.test(
+          h,
+        ) &&
+        !/(?:折后|促销后|活动后|大促后|post|discounted|率|margin|保本|break)/i.test(
+          h,
+        )
+      ) {
+        if (sim) {
+          const val = Number(numMatch[1].replace(/,/g, ""));
+          addCheck(
+            "Unit Net Contribution",
+            val.toFixed(2),
+            sim.preNetUnitContribution.toFixed(2),
+            numClose(val, sim.preNetUnitContribution),
+          );
+        }
       } else if (
         !pctMatch &&
         numMatch &&
@@ -1652,9 +1734,12 @@ export function auditReportTraceability(
     const compReviews: string[] = [];
     const bindingIssues: string[] = [];
 
-    for (const hit of revHits) {
-      const rev = reviewById.get(hit.reviewId);
-      if (!rev) continue;
+    const auditSingleReviewHit = (
+      reviewId: string,
+      cellContext?: { header: string; cellText: string },
+    ): void => {
+      const rev = reviewById.get(reviewId);
+      if (!rev) return;
       if (rev.sourceType === "competitor") {
         if (!compReviews.includes(rev.reviewId)) compReviews.push(rev.reviewId);
       } else {
@@ -1672,7 +1757,38 @@ export function auditReportTraceability(
         bindingIssues.push(msg);
       }
 
-      // Check competitor contrast labeling requirement
+      if (cellContext) {
+        const { header, cellText } = cellContext;
+        const isCompCol =
+          COMPETITOR_CUE_RE.test(header) && !OWN_CUE_RE.test(header);
+        const isOwnCol =
+          /(?:自有|本店|本品|自身|\bown\b)/i.test(header) &&
+          !COMPETITOR_CUE_RE.test(header);
+        if (rev.sourceType === "competitor") {
+          if (isOwnCol) {
+            const msg = `待复核: competitor review ${rev.reviewId} placed in own-review column "${header}" (${stmt.location}).`;
+            recordReviewIssue(rev.reviewId, msg);
+            bindingIssues.push(msg);
+          } else {
+            const hasContrastCue =
+              isCompCol ||
+              stmt.hasDedicatedCompetitorContext ||
+              COMPETITOR_CUE_RE.test(cellText);
+            if (!hasContrastCue) {
+              const msg = `待复核: competitor review ${rev.reviewId} (for ${rev.productId}) must be explicitly labeled as competitor contrast evidence (竞品对照).`;
+              recordReviewIssue(rev.reviewId, msg);
+              bindingIssues.push(msg);
+            }
+          }
+        } else if (isCompCol) {
+          const msg = `待复核: own review ${rev.reviewId} placed in competitor contrast column "${header}" (${stmt.location}).`;
+          recordReviewIssue(rev.reviewId, msg);
+          bindingIssues.push(msg);
+        }
+        return;
+      }
+
+      // Check competitor contrast labeling requirement in prose/heading/list statements
       if (rev.sourceType === "competitor") {
         const hasContrastCue =
           stmt.hasDedicatedCompetitorContext ||
@@ -1682,6 +1798,26 @@ export function auditReportTraceability(
           recordReviewIssue(rev.reviewId, msg);
           bindingIssues.push(msg);
         }
+      }
+    };
+
+    if (stmt.tableCells) {
+      const { headers, cells } = stmt.tableCells;
+      for (let c = 0; c < headers.length; c++) {
+        const header = stripMarkdownFormatting(headers[c]).trim();
+        const cellText = stripMarkdownFormatting(cells[c]).trim();
+        const cellRevHits = findReviewOccurrencesInText(
+          cellText,
+          dataset.reviews,
+          reviewByUpper,
+        );
+        for (const hit of cellRevHits) {
+          auditSingleReviewHit(hit.reviewId, { header, cellText });
+        }
+      }
+    } else {
+      for (const hit of revHits) {
+        auditSingleReviewHit(hit.reviewId);
       }
     }
 

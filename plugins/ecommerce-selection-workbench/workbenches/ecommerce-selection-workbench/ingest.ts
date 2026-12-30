@@ -275,17 +275,20 @@ function resolveColumnMap(
   return map;
 }
 
-const STRICT_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+// Validate thousands grouping strictly (e.g. 1,437 or 1,234.56) before stripping commas so
+// malformed inputs such as "1,,2" or "99,90" are rejected instead of silently becoming 12 or 9990.
+const STRICT_NUMBER_RE =
+  /^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
 function parseNumberStrict(raw: string): number | null {
-  const trimmed = raw.trim().replace(/,/g, "");
+  const trimmed = raw.trim();
   if (!trimmed) return null;
-  // Support leading currency symbols before or after a sign (e.g. ¥119, -¥10, -$5, ￥299)
+  // Support leading currency symbols before or after a sign (e.g. ¥119, -¥10, -$5, ￥1,299)
   const cleaned = trimmed
     .replace(/^([+-]?)\s*[￥¥$€£]\s*/, "$1")
     .replace(/^[￥¥$€£]\s*([+-]?)/, "$1");
   if (!STRICT_NUMBER_RE.test(cleaned)) return null;
-  const num = Number(cleaned);
+  const num = Number(cleaned.replace(/,/g, ""));
   return Number.isFinite(num) ? num : null;
 }
 
@@ -293,14 +296,14 @@ function parseRateStrict(raw: string): {
   value: number | null;
   isPercentLiteral: boolean;
 } {
-  const trimmed = raw.trim().replace(/,/g, "");
+  const trimmed = raw.trim();
   if (!trimmed) return { value: null, isPercentLiteral: false };
   const hasPct = trimmed.endsWith("%");
   const core = hasPct ? trimmed.slice(0, -1).trim() : trimmed;
   if (!STRICT_NUMBER_RE.test(core)) {
     return { value: null, isPercentLiteral: hasPct };
   }
-  const num = Number(core);
+  const num = Number(core.replace(/,/g, ""));
   if (!Number.isFinite(num)) return { value: null, isPercentLiteral: hasPct };
   return {
     value: hasPct ? num / 100 : num,

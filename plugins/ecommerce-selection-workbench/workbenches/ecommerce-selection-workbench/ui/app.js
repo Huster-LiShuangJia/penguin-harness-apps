@@ -1305,6 +1305,7 @@ function bindEvents() {
     state.busy = true;
     state.busyText = "...";
     state.error = "";
+    state.notice = "";
     resetDatasetViewFilters();
     render();
     try {
@@ -1334,6 +1335,8 @@ function bindEvents() {
     const id = e.target.value;
     if (!id) return;
     state.busy = true;
+    state.error = "";
+    state.notice = "";
     resetDatasetViewFilters();
     render();
     try {
@@ -1389,6 +1392,7 @@ function bindEvents() {
   });
 
   on("inp-promo-mode", "change", (e) => {
+    state.notice = "";
     state.promoConfig.mode = e.target.value;
     if (
       state.promoConfig.mode === "target_price" &&
@@ -1402,19 +1406,27 @@ function bindEvents() {
   // Update slider label in-place without re-rendering DOM (preserves smooth pointer drag)
   on("inp-disc-range", "input", (e) => {
     state.promoConfig.discountRate = Number(e.target.value) / 100;
+    if (state.notice) {
+      state.notice = "";
+      document.querySelector(".banner-notice")?.remove();
+    }
     const lbl = document.getElementById("disc-range-label");
     if (lbl)
       lbl.textContent = discountLabelText(state.promoConfig.discountRate);
   });
 
   on("inp-target-price", "change", (e) => {
+    state.notice = "";
     const v = Number(e.target.value);
     if (Number.isFinite(v) && v >= 0.01) state.promoConfig.targetPrice = v;
+    document.querySelector(".banner-notice")?.remove();
   });
   on("inp-extra-cost", "change", (e) => {
+    state.notice = "";
     const v = Number(e.target.value);
     state.promoConfig.extraPromoCostPerUnit =
       Number.isFinite(v) && v >= 0 ? v : 0;
+    document.querySelector(".banner-notice")?.remove();
   });
   on("btn-run-promo", "click", runPromoSimulate);
   on("btn-reset-overrides", "click", async () => {
@@ -1453,6 +1465,7 @@ function bindEvents() {
     state.busy = true;
     state.busyText = state.lang === "zh" ? "Agent 解析中..." : "Parsing...";
     state.error = "";
+    state.notice = "";
     render();
     try {
       const res = await apiFetch("/agent/parse-promo", {
@@ -1489,6 +1502,7 @@ function bindEvents() {
         : "Generating traceable AI report...";
     state.error = "";
     state.reportError = "";
+    state.notice = "";
     render();
     try {
       const res = await apiFetch("/agent/report", {
@@ -1506,6 +1520,7 @@ function bindEvents() {
           ? `AI 策略报告已生成，自动溯源核验得分 ${res.report.traceability.scorePct}%。`
           : `AI strategy report generated (traceability score ${res.report.traceability.scorePct}%).`;
     } catch (err) {
+      state.notice = "";
       state.error = err.message;
       state.reportError = err.message;
       state.activeReportId = null;
@@ -1683,6 +1698,7 @@ async function runPromoSimulate() {
   if (state.busy) return;
   state.busy = true;
   state.error = "";
+  state.notice = "";
   render();
   try {
     const res = await apiFetch("/promo/simulate", {

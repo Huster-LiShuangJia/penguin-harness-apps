@@ -977,4 +977,111 @@ describe("traceability ledger & report citation auditor", () => {
       badAudit.citations.find((c) => c.token === "SKU-101")?.verified,
     ).toBe(true);
   });
+
+  it("preserves parent SKU across blank lines in loose lists, audits headings, and checks table net contribution & review columns", async () => {
+    const { dataset, analysis } = await loadFixture();
+    const risk = analysis.products.find(
+      (p) => p.productId === analysis.portfolio.highestRiskSkuId,
+    )!;
+    const runnerUp = analysis.products[1];
+    const baseLines = [
+      `组合加权毛利率为 ${(analysis.portfolio.weightedGrossMarginRate * 100).toFixed(2)}%。`,
+      `30 日总 GMV 为 ${analysis.portfolio.totalGmv30d.toFixed(2)}，总毛利 ${analysis.portfolio.totalGrossProfit30d.toFixed(2)}。`,
+      `高风险预警款为 ${risk.productId}（退货率 ${(risk.returnRate * 100).toFixed(1)}%），次选款 ${runnerUp.productId}（毛利率 ${(runnerUp.grossMarginRate * 100).toFixed(2)}%）。`,
+      "主推 SKU-105（原始第 6 行，评价 R-025）毛利率 68.07%，毛利保本增幅 +28.27%，保本销量 1,437 件。",
+    ];
+
+    // 1. Loose nested list with blank line between "- 备选 SKU-101：" and indented children
+    const okLooseList = [
+      ...baseLines,
+      "- 备选 SKU-101：",
+      "",
+      "  - 促销价 254.15 元",
+      "  - 折后单位毛利 146.15 元",
+    ].join("\n");
+    const okLoose = auditReportTraceability(okLooseList, dataset, analysis);
+    expect(okLoose.passed).toBe(true);
+    expect(okLoose.scorePct).toBe(100);
+
+    const badLooseList = [
+      ...baseLines,
+      "- 备选 SKU-101：",
+      "",
+      "  - 促销价 101.15 元",
+      "  - 折后单位毛利 63.15 元",
+    ].join("\n");
+    const badLoose = auditReportTraceability(badLooseList, dataset, analysis);
+    expect(badLoose.passed).toBe(false);
+    expect(badLoose.scorePct).toBeLessThan(100);
+    expect(
+      badLoose.citations.find((c) => c.token === "SKU-101")?.verified,
+    ).toBe(false);
+
+    // 2. Heading containing wrong promo price & cross-SKU review R-001
+    const okHeading = [
+      ...baseLines,
+      "### 主推 SKU-105 促销价 101.15 元，用户反馈 R-025",
+    ].join("\n");
+    expect(auditReportTraceability(okHeading, dataset, analysis).passed).toBe(
+      true,
+    );
+
+    const badHeading = [
+      ...baseLines,
+      "### 主推 SKU-105 促销价 9.99 元，用户反馈 R-001",
+    ].join("\n");
+    const badHeadingAudit = auditReportTraceability(
+      badHeading,
+      dataset,
+      analysis,
+    );
+    expect(badHeadingAudit.passed).toBe(false);
+    expect(
+      badHeadingAudit.citations.find((c) => c.token === "SKU-105")?.verified,
+    ).toBe(false);
+    expect(
+      badHeadingAudit.citations.find((c) => c.token === "R-001")?.verified,
+    ).toBe(false);
+
+    // 3. Table with Post-Promo Unit Net Contribution and separate 自有评论 / 竞品对照 columns
+    const okTable = [
+      ...baseLines,
+      "| SKU | 原价 | 折后单位净贡献 | 自有评论 | 竞品对照 |",
+      "| --- | ---: | ---: | --- | --- |",
+      "| SKU-105 | 119.00 | 46.59 | R-025 | R-029 |",
+    ].join("\n");
+    const okTableAudit = auditReportTraceability(okTable, dataset, analysis);
+    expect(okTableAudit.passed).toBe(true);
+    expect(okTableAudit.scorePct).toBe(100);
+
+    // Wrong Post-Promo Unit Net (-99.00 instead of 46.59)
+    const badTableNet = okTable.replace("| 46.59 |", "| -99.00 |");
+    const badTableNetAudit = auditReportTraceability(
+      badTableNet,
+      dataset,
+      analysis,
+    );
+    expect(badTableNetAudit.passed).toBe(false);
+    expect(
+      badTableNetAudit.citations.find((c) => c.token === "SKU-105")?.verified,
+    ).toBe(false);
+
+    // Swapped R-025 (own) and R-029 (competitor) across 自有评论 / 竞品对照 columns
+    const badTableSwap = okTable.replace(
+      "| R-025 | R-029 |",
+      "| R-029 | R-025 |",
+    );
+    const badTableSwapAudit = auditReportTraceability(
+      badTableSwap,
+      dataset,
+      analysis,
+    );
+    expect(badTableSwapAudit.passed).toBe(false);
+    expect(
+      badTableSwapAudit.citations.find((c) => c.token === "R-025")?.verified,
+    ).toBe(false);
+    expect(
+      badTableSwapAudit.citations.find((c) => c.token === "R-029")?.verified,
+    ).toBe(false);
+  });
 });

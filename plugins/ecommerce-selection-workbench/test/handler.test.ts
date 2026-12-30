@@ -709,4 +709,108 @@ describe("ecommerce-selection-workbench HTTP handler", () => {
         ?.verified,
     ).toBe(false);
   });
+
+  it("rejects malformed thousands-separated CSV prices (1,,2 and 99,90) with row/column errors and enforces heading/table audits via /agent/report", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "ecom-wb-r5-"));
+    tempDirs.push(dir);
+    let reply = "";
+    const host = createMockHost(dir, { responder: () => reply });
+    const handler = createWorkbenchHandler(host);
+
+    // 1. Malformed CSV amounts "1,,2" and "99,90" must return 400 with exact row & column errors
+    for (const badPrice of ['"1,,2"', '"99,90"']) {
+      const csv = [
+        "product_id,category,sale_price,unit_cost,sales_30d,inventory,return_rate,conversion_rate,platform_fee_rate,shipping_cost,ad_cost_per_unit",
+        `SKU-901,Home,${badPrice},30,100,200,0.05,0.03,0.05,5,8`,
+      ].join("\n");
+      const impRes = await handler.handle(
+        mkReq("POST", "/datasets/import", {
+          name: "bad-price-test",
+          productsText: csv,
+          productsFormat: "csv",
+        }),
+      );
+      expect(impRes.status).toBe(422);
+      const body = impRes.body as {
+        audit?: { issues?: Array<{ row: number; column: string }> };
+        issues?: Array<{ row: number; column: string }>;
+      };
+      const issues = body.audit?.issues ?? body.issues ?? [];
+      expect(
+        issues.some((iss) => iss.row === 2 && /sale_price/i.test(iss.column)),
+      ).toBe(true);
+    }
+
+    // Valid thousands-grouped CSV amount ("1,199.50") must succeed
+    const goodCsv = [
+      "product_id,category,sale_price,unit_cost,sales_30d,inventory,return_rate,conversion_rate,platform_fee_rate,shipping_cost,ad_cost_per_unit",
+      'SKU-902,Home,"1,199.50",300,100,200,0.05,0.03,0.05,5,8',
+    ].join("\n");
+    const goodImpRes = await handler.handle(
+      mkReq("POST", "/datasets/import", {
+        name: "good-price-test",
+        productsText: goodCsv,
+        productsFormat: "csv",
+      }),
+    );
+    expect(goodImpRes.status).toBe(200);
+
+    // Reload fixed sample for /agent/report heading, loose-list, and table checks
+    await handler.handle(mkReq("POST", "/presets/sample", {}));
+    const stRes = await handler.handle(mkReq("GET", "/state"));
+    const st = stRes.body as {
+      analysis: {
+        products: Array<{
+          productId: string;
+          grossMarginRate: number;
+          returnRate: number;
+        }>;
+        portfolio: {
+          weightedGrossMarginRate: number;
+          totalGmv30d: number;
+          totalGrossProfit30d: number;
+          highestRiskSkuId: string;
+        };
+      };
+    };
+    const risk = st.analysis.products.find(
+      (p) => p.productId === st.analysis.portfolio.highestRiskSkuId,
+    )!;
+    const runnerUp = st.analysis.products[1];
+    const intro = [
+      `组合加权毛利率为 ${(st.analysis.portfolio.weightedGrossMarginRate * 100).toFixed(2)}%。`,
+      `30 日总 GMV 为 ${st.analysis.portfolio.totalGmv30d.toFixed(2)}，总毛利 ${st.analysis.portfolio.totalGrossProfit30d.toFixed(2)}。`,
+      `高风险预警款为 ${risk.productId}（退货率 ${(risk.returnRate * 100).toFixed(1)}%），次选款 ${runnerUp.productId}（毛利率 ${(runnerUp.grossMarginRate * 100).toFixed(2)}%）。`,
+      "主推 SKU-105（原始第 6 行，评价 R-025）毛利率 68.07%，毛利保本增幅 +28.27%，保本销量 1,437 件。",
+    ].join("\n");
+
+    // Loose list with blank line passes for SKU-101 true values
+    reply = `${intro}\n- 备选 SKU-101：\n\n  - 促销价 254.15 元\n  - 折后单位毛利 146.15 元`;
+    const rOk = await handler.handle(
+      mkReq("POST", "/agent/report", { language: "zh" }),
+    );
+    expect(
+      (
+        rOk.body as {
+          report: { traceability: { passed: boolean; scorePct: number } };
+        }
+      ).report.traceability,
+    ).toMatchObject({ passed: true, scorePct: 100 });
+
+    // Heading error & table swapped review columns both fail
+    for (const badReply of [
+      `${intro}\n### 主推 SKU-105 促销价 9.99 元，用户反馈 R-001`,
+      `${intro}\n| SKU | 原价 | 折后单位净贡献 | 自有评论 | 竞品对照 |\n| --- | ---: | ---: | --- | --- |\n| SKU-105 | 119.00 | -99.00 | R-025 | R-029 |`,
+      `${intro}\n| SKU | 原价 | 折后单位净贡献 | 自有评论 | 竞品对照 |\n| --- | ---: | ---: | --- | --- |\n| SKU-105 | 119.00 | 46.59 | R-029 | R-025 |`,
+    ]) {
+      reply = badReply;
+      const rBad = await handler.handle(
+        mkReq("POST", "/agent/report", { language: "zh" }),
+      );
+      expect(
+        (rBad.body as { report: { traceability: { passed: boolean } } }).report
+          .traceability.passed,
+      ).toBe(false);
+    }
+  });
 });
