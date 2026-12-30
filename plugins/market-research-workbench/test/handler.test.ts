@@ -610,4 +610,61 @@ describe("Market Research Workbench HTTP handler", () => {
       )?.foundInReport,
     ).toBe(false);
   });
+
+  it("flags mismatched capital, cost bps, and MA periods via /agent/report while passing accurate config", async () => {
+    const baseReport = [
+      "# 中证全指 20/60 SMA 策略复盘（T+1 Close）",
+      "## 1. 数据与规则口径",
+      "* 均线类型：简单移动平均线 (SMA)",
+      "* 短周期：20 日",
+      "* 长周期：60 日",
+      "* 执行时机：信号确认后 T+1 收盘价成交 (T+1 Close)",
+      "* 初始资金：100,000 元",
+      "* 交易成本：佣金 0 bps，滑点 0 bps",
+      "| 指标 | 策略 | 基准 |",
+      "|---|---|---|",
+      "| 累计收益率 | -8.14% | +88.44% |",
+      "| 最大回撤 | -59.82% | -57.85% |",
+      "| 最大回撤峰谷 | 2015-06-12 -> 2025-04-07 | 2015-06-12 -> 2018-10-18 |",
+      "| 上涨段占比 | 33.3% (12/36) | N/A |",
+    ].join("\n");
+
+    const runCase = async (replyText: string) => {
+      const dir = await mkdtemp(path.join(tmpdir(), "mr-wb-cfg-"));
+      tempDirs.push(dir);
+      const host = createMockHost(dir, () => replyText);
+      const handler = createWorkbenchHandler(host);
+      await handler.handle(req("POST", "/presets/dsh-ch10", {}));
+      const res = await handler.handle(
+        req("POST", "/agent/report", { language: "zh" }),
+      );
+      expect(res.status).toBe(200);
+      return (res.body as { report: { traceability: any } }).report
+        .traceability;
+    };
+
+    const ok = await runCase(baseReport);
+    expect(ok.passed).toBe(true);
+    expect(ok.scorePct).toBe(100);
+
+    const badCap = await runCase(
+      baseReport.replace("初始资金：100,000 元", "初始资金：900,000 元"),
+    );
+    expect(badCap.passed).toBe(false);
+    expect(badCap.scorePct).toBeLessThan(100);
+
+    const badCost = await runCase(
+      baseReport.replace("佣金 0 bps，滑点 0 bps", "佣金、滑点各 99 bps"),
+    );
+    expect(badCost.passed).toBe(false);
+    expect(badCost.scorePct).toBeLessThan(100);
+
+    const badPeriods = await runCase(
+      baseReport
+        .replace("短周期：20 日", "短周期：25 日")
+        .replace("长周期：60 日", "长周期：65 日"),
+    );
+    expect(badPeriods.passed).toBe(false);
+    expect(badPeriods.scorePct).toBeLessThan(100);
+  });
 });

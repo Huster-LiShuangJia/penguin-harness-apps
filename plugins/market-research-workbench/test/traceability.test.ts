@@ -822,4 +822,146 @@ describe("Report traceability auditor & Agent JSON extraction", () => {
         ?.foundInReport,
     ).toBe(false);
   });
+
+  it("audits explicitly reported backtest configuration parameters (capital, costs, periods, MA type, date range, regime/position)", async () => {
+    const bt = await buildBacktest();
+    const baseReport = [
+      "# 中证全指 (CSI All Share)（000985.CSI）20/60 SMA 策略投研复盘报告（T+1 Close）",
+      "**策略类型**：双均线交叉策略 (Dual MA)",
+      "**回测区间**：2011-11-01 至 2026-08-19",
+      "## 1. 数据与规则口径",
+      "* 均线类型：简单移动平均线 (SMA)",
+      "* 短周期：20 日",
+      "* 长周期：60 日",
+      "* 执行时机：信号确认后 T+1 收盘价成交 (T+1 Close)",
+      "* 初始资金：100,000 元",
+      "* 交易成本：佣金 0 bps，滑点 0 bps",
+      "* 当前状态：截至 2026-08-19，策略处于 **BEAR** 市场状态，仓位为 **CASH**（空仓）。",
+      "| 指标 | 策略 | 基准 |",
+      "|---|---|---|",
+      "| 累计收益率 | -8.14% | +88.44% |",
+      "| 最大回撤 | -59.82% | -57.85% |",
+      "| 最大回撤峰谷 | 2015-06-12 -> 2025-04-07 | 2015-06-12 -> 2018-10-18 |",
+      "| 上涨段占比 | 33.3% (12/36) | N/A |",
+    ].join("\n");
+
+    const ok = auditReportTraceability(baseReport, bt);
+    expect(ok.passed).toBe(true);
+    expect(ok.scorePct).toBe(100);
+
+    // 1. Initial capital mismatch (100,000 -> 900,000)
+    const badCap = auditReportTraceability(
+      baseReport.replace("初始资金：100,000 元", "初始资金：900,000 元"),
+      bt,
+    );
+    expect(badCap.passed).toBe(false);
+    expect(badCap.scorePct).toBeLessThan(100);
+    expect(
+      badCap.metricChecks.find((m) => m.label === "Initial Capital")
+        ?.mismatchDetail,
+    ).toContain("待复核");
+
+    // 2. Commission & slippage mismatch (0 -> 99 bps, both individual and combined wording)
+    const badCostSplit = auditReportTraceability(
+      baseReport.replace("佣金 0 bps，滑点 0 bps", "佣金 99 bps，滑点 99 bps"),
+      bt,
+    );
+    expect(badCostSplit.passed).toBe(false);
+    expect(badCostSplit.scorePct).toBeLessThan(100);
+    expect(
+      badCostSplit.metricChecks.find((m) => m.label === "Commission (bps)")
+        ?.foundInReport,
+    ).toBe(false);
+    expect(
+      badCostSplit.metricChecks.find((m) => m.label === "Slippage (bps)")
+        ?.foundInReport,
+    ).toBe(false);
+
+    const badCostCombined = auditReportTraceability(
+      baseReport.replace("佣金 0 bps，滑点 0 bps", "佣金、滑点各 99 bps"),
+      bt,
+    );
+    expect(badCostCombined.passed).toBe(false);
+    expect(
+      badCostCombined.metricChecks.find((m) => m.label === "Commission (bps)")
+        ?.foundInReport,
+    ).toBe(false);
+    expect(
+      badCostCombined.metricChecks.find((m) => m.label === "Slippage (bps)")
+        ?.foundInReport,
+    ).toBe(false);
+
+    // 3. Short/long period mismatch (20/60 -> 25/65, both separate lines and slash pair)
+    const badPeriodsSeparate = auditReportTraceability(
+      baseReport
+        .replace("短周期：20 日", "短周期：25 日")
+        .replace("长周期：60 日", "长周期：65 日"),
+      bt,
+    );
+    expect(badPeriodsSeparate.passed).toBe(false);
+    expect(
+      badPeriodsSeparate.metricChecks.find((m) => m.label === "Short Period")
+        ?.foundInReport,
+    ).toBe(false);
+    expect(
+      badPeriodsSeparate.metricChecks.find((m) => m.label === "Long Period")
+        ?.foundInReport,
+    ).toBe(false);
+
+    const badPeriodsPair = auditReportTraceability(
+      baseReport.replace("20/60 SMA", "25/65 SMA"),
+      bt,
+    );
+    expect(badPeriodsPair.passed).toBe(false);
+    expect(
+      badPeriodsPair.metricChecks.find((m) => m.label === "Short Period")
+        ?.foundInReport,
+    ).toBe(false);
+    expect(
+      badPeriodsPair.metricChecks.find((m) => m.label === "Long Period")
+        ?.foundInReport,
+    ).toBe(false);
+
+    // 4. MA type, backtest date range, and current regime/position mismatches
+    const badMaType = auditReportTraceability(
+      baseReport
+        .replace("20/60 SMA", "20/60 EMA")
+        .replace("简单移动平均线 (SMA)", "指数移动平均线 (EMA)"),
+      bt,
+    );
+    expect(badMaType.passed).toBe(false);
+    expect(
+      badMaType.metricChecks.find((m) => m.label === "MA Type")?.foundInReport,
+    ).toBe(false);
+
+    const badDateRange = auditReportTraceability(
+      baseReport.replace(
+        "回测区间**：2011-11-01 至 2026-08-19",
+        "回测区间**：2015-01-05 至 2026-08-19",
+      ),
+      bt,
+    );
+    expect(badDateRange.passed).toBe(false);
+    expect(
+      badDateRange.metricChecks.find((m) => m.label === "Backtest Start Date")
+        ?.foundInReport,
+    ).toBe(false);
+
+    const badState = auditReportTraceability(
+      baseReport.replace(
+        "策略处于 **BEAR** 市场状态，仓位为 **CASH**",
+        "策略处于 **BULL** 市场状态，仓位为 **LONG**",
+      ),
+      bt,
+    );
+    expect(badState.passed).toBe(false);
+    expect(
+      badState.metricChecks.find((m) => m.label === "Current Regime")
+        ?.foundInReport,
+    ).toBe(false);
+    expect(
+      badState.metricChecks.find((m) => m.label === "Current Position")
+        ?.foundInReport,
+    ).toBe(false);
+  });
 });

@@ -1159,6 +1159,24 @@ export function auditReportTraceability(
   const strategyFinalEquityClaims: number[] = [];
   const benchmarkFinalEquityClaims: number[] = [];
   const executionTimingClaims: Array<"t1_close" | "t1_open"> = [];
+  const initialCapitalClaims: number[] = [];
+  const commissionBpsClaims: number[] = [];
+  const slippageBpsClaims: number[] = [];
+  const shortPeriodClaims: number[] = [];
+  const longPeriodClaims: number[] = [];
+  const maTypeClaims: Array<"sma" | "ema"> = [];
+  const ruleTypeClaims: Array<
+    "dual_ma" | "ma_rsi_filter" | "bollinger_reversion"
+  > = [];
+  const rsiPeriodClaims: number[] = [];
+  const rsiMaxEntryClaims: number[] = [];
+  const bbPeriodClaims: number[] = [];
+  const bbStdDevClaims: number[] = [];
+  const riskFreeRatePctClaims: number[] = [];
+  const backtestStartDateClaims: string[] = [];
+  const backtestEndDateClaims: string[] = [];
+  const currentRegimeClaims: Array<"BULL" | "BEAR" | "NEUTRAL"> = [];
+  const currentPositionClaims: Array<"LONG" | "CASH"> = [];
   const CONTRAST_TIMING_PREFIX_RE =
     /(?:相比|对比|而非|而不是|区别于|不同于|而非采用|vs\.?|versus|compared\s+(?:to|with)|rather\s+than|instead\s+of|\bnot\b)\s*$/i;
   const collectTimingClaimsFromText = (
@@ -1189,6 +1207,231 @@ export function auditReportTraceability(
       const hasOpen = /(?:开盘价?|\bopen\b)/i.test(text);
       if (hasClose && !hasOpen) executionTimingClaims.push("t1_close");
       else if (hasOpen && !hasClose) executionTimingClaims.push("t1_open");
+    }
+  };
+  const parseBpsClaim = (numRaw: string, unitRaw: string): number | null => {
+    const val = parseNumClaim(numRaw);
+    if (val === null) return null;
+    const u = unitRaw.toLowerCase().trim();
+    if (u === "%" || u === "％") return val * 100;
+    if (u === "千分之") return val * 10;
+    return val; // bps, bp, 基点, 万分之
+  };
+  const collectConfigClaimsFromText = (text: string): void => {
+    const isContrasted = (idx: number): boolean =>
+      CONTRAST_TIMING_PREFIX_RE.test(text.slice(Math.max(0, idx - 18), idx));
+
+    // 1. Initial Capital
+    const initCapRe =
+      /(?:初始资金|初始本金|起始资金|本金规模|\binitial\s*(?:capital|cash)\b|\bstarting\s*(?:capital|cash)\b)\s*(?:为|是|设为|设定为|:|：|=|\bis\b|\bof\b)?\s*(?:¥|￥|\$|RMB|CNY)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万)?/gi;
+    for (const m of text.matchAll(initCapRe)) {
+      if (isContrasted(m.index ?? 0)) continue;
+      const raw = parseNumClaim(m[1]);
+      if (raw !== null) {
+        initialCapitalClaims.push(m[2] ? raw * 10000 : raw);
+      }
+    }
+
+    // 2. Commission & Slippage (combined & individual)
+    const combinedCostRe =
+      /(?:(?:单边)?(?:佣金|手续费|commission)\s*(?:[、,，/]|和|与|及|\band\b)\s*(?:单边)?(?:滑点|slippage)|(?:单边)?(?:滑点|slippage)\s*(?:[、,，/]|和|与|及|\band\b)\s*(?:单边)?(?:佣金|手续费|commission))\s*(?:率|费率)?\s*(?:为|是|均为|设为|各为?|均|各|:|：|=|\bis\b|\bare\b|\bof\b)?\s*(?:(万分之|千分之)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％))/gi;
+    for (const m of text.matchAll(combinedCostRe)) {
+      if (isContrasted(m.index ?? 0)) continue;
+      const v = m[2] ? parseBpsClaim(m[2], m[1]) : parseBpsClaim(m[3], m[4]);
+      if (v !== null) {
+        commissionBpsClaims.push(v);
+        slippageBpsClaims.push(v);
+      }
+    }
+    if (
+      /(?:不计(?:手续费|佣金)(?:与|和|及)?滑点|零佣金(?:[、,，与和及]|\s*)零滑点|zero\s+commission\s+and\s+slippage)/i.test(
+        text,
+      )
+    ) {
+      commissionBpsClaims.push(0);
+      slippageBpsClaims.push(0);
+    }
+
+    const commRe =
+      /(?:单边)?(?:交易佣金|佣金|手续费|\bcommission(?:\s*rate)?\b)\s*(?:率|费率)?\s*(?:为|是|设为|各为?|约|:|：|=|\bis\b|\bof\b)?\s*(?:(万分之|千分之)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％))/gi;
+    for (const m of text.matchAll(commRe)) {
+      if (isContrasted(m.index ?? 0)) continue;
+      const v = m[2] ? parseBpsClaim(m[2], m[1]) : parseBpsClaim(m[3], m[4]);
+      if (v !== null) commissionBpsClaims.push(v);
+    }
+    if (/(?:免佣金|零佣金|无佣金|\bzero\s+commission\b)/i.test(text)) {
+      commissionBpsClaims.push(0);
+    }
+
+    const slipRe =
+      /(?:单边)?(?:滑点|\bslippage\b)\s*(?:率|假设)?\s*(?:为|是|设为|各为?|约|:|：|=|\bis\b|\bof\b)?\s*(?:(万分之|千分之)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％))/gi;
+    for (const m of text.matchAll(slipRe)) {
+      if (isContrasted(m.index ?? 0)) continue;
+      const v = m[2] ? parseBpsClaim(m[2], m[1]) : parseBpsClaim(m[3], m[4]);
+      if (v !== null) slippageBpsClaims.push(v);
+    }
+    if (/(?:零滑点|无滑点|\bzero\s+slippage\b)/i.test(text)) {
+      slippageBpsClaims.push(0);
+    }
+
+    // 3. Short / Long MA periods (individual labels + explicit MA/周期 N/M pairs)
+    const shortRe =
+      /(?:短(?:期|均线)?周期|短期均线(?:周期)?|\bshort\s*(?:ma\s*)?(?:period|window)\b|\bfast\s*(?:ma\s*)?(?:period|window)\b)\s*(?:为|是|设为|:|：|=|\bis\b|\bof\b)?\s*(\d{1,3})\s*(?:日|天|根|bars?|days?)?/gi;
+    for (const m of text.matchAll(shortRe)) {
+      if (isContrasted(m.index ?? 0)) continue;
+      const v = parseIntClaim(m[1]);
+      if (v !== null && v > 0) shortPeriodClaims.push(v);
+    }
+    const longRe =
+      /(?:长(?:期|均线)?周期|长期均线(?:周期)?|\blong\s*(?:ma\s*)?(?:period|window)\b|\bslow\s*(?:ma\s*)?(?:period|window)\b)\s*(?:为|是|设为|:|：|=|\bis\b|\bof\b)?\s*(\d{1,3})\s*(?:日|天|根|bars?|days?)?/gi;
+    for (const m of text.matchAll(longRe)) {
+      if (isContrasted(m.index ?? 0)) continue;
+      const v = parseIntClaim(m[1]);
+      if (v !== null && v > 0) longPeriodClaims.push(v);
+    }
+    const pairPrefixRe =
+      /(?:短长周期|短\s*[/／]\s*长周期|均线周期|均线参数|双均线(?:参数|周期)?|\b(?:SMA|EMA|Dual\s*MA)\b|\b(?:short\s*\/\s*long|fast\s*\/\s*slow)\s*(?:periods?|windows?)?\b)\s*(?:为|是|设为|:|：|=|[(（])?\s*(\d{1,3})\s*[/／]\s*(\d{1,3})(?!\s*%)/gi;
+    for (const m of text.matchAll(pairPrefixRe)) {
+      if (isContrasted(m.index ?? 0)) continue;
+      const s = parseIntClaim(m[1]);
+      const l = parseIntClaim(m[2]);
+      if (s !== null && l !== null && s > 0 && l > 0) {
+        shortPeriodClaims.push(s);
+        longPeriodClaims.push(l);
+      }
+    }
+    const pairSuffixRe =
+      /(?<![\d/.-])(\d{1,3})\s*[/／]\s*(\d{1,3})\s*(?:日|天)?\s*(?:SMA|EMA|双均线|均线|MA\b|短长周期)/gi;
+    for (const m of text.matchAll(pairSuffixRe)) {
+      if (isContrasted(m.index ?? 0)) continue;
+      const s = parseIntClaim(m[1]);
+      const l = parseIntClaim(m[2]);
+      if (s !== null && l !== null && s > 0 && l > 0) {
+        shortPeriodClaims.push(s);
+        longPeriodClaims.push(l);
+      }
+    }
+
+    // 4. MA Type (SMA vs EMA — skip sentences explicitly comparing both)
+    if (bt.config.ruleType !== "bollinger_reversion") {
+      const smaRe = /(?:简单移动平均(?:线)?|\bSMA\b)/gi;
+      const emaRe = /(?:指数移动平均(?:线)?|\bEMA\b)/gi;
+      const hasSma = smaRe.test(text);
+      const hasEma = emaRe.test(text);
+      smaRe.lastIndex = 0;
+      emaRe.lastIndex = 0;
+      if (!(hasSma && hasEma)) {
+        for (const m of text.matchAll(smaRe)) {
+          if (!isContrasted(m.index ?? 0)) maTypeClaims.push("sma");
+        }
+        for (const m of text.matchAll(emaRe)) {
+          if (!isContrasted(m.index ?? 0)) maTypeClaims.push("ema");
+        }
+      }
+    }
+
+    // 5. Strategy / Rule Type on explicit rule declaration lines
+    if (
+      /(?:策略类型|策略规则|规则类型|\bstrategy\s*type\b|\brule\s*type\b)\s*[:：=]/i.test(
+        text,
+      )
+    ) {
+      if (/(?:布林|bollinger)/i.test(text)) {
+        ruleTypeClaims.push("bollinger_reversion");
+      } else if (/\bRSI\b/i.test(text)) {
+        ruleTypeClaims.push("ma_rsi_filter");
+      } else if (/(?:双均线|\bdual\s*ma\b)/i.test(text)) {
+        ruleTypeClaims.push("dual_ma");
+      }
+    }
+
+    // 6. RSI & Bollinger parameters
+    if (bt.config.ruleType === "ma_rsi_filter") {
+      for (const m of text.matchAll(
+        /\bRSI\s*[(（]\s*(\d{1,3})\s*(?:<=|≤|<)\s*(\d{1,3}(?:\.\d+)?)\s*[)）]/gi,
+      )) {
+        if (isContrasted(m.index ?? 0)) continue;
+        const p = parseIntClaim(m[1]);
+        const maxE = parseNumClaim(m[2]);
+        if (p !== null && p > 0) rsiPeriodClaims.push(p);
+        if (maxE !== null) rsiMaxEntryClaims.push(maxE);
+      }
+      for (const m of text.matchAll(
+        /\bRSI\s*(?:周期|period)\s*(?:为|是|:|：|=)?\s*(\d{1,3})/gi,
+      )) {
+        if (isContrasted(m.index ?? 0)) continue;
+        const p = parseIntClaim(m[1]);
+        if (p !== null && p > 0) rsiPeriodClaims.push(p);
+      }
+      for (const m of text.matchAll(
+        /\bRSI\s*(?:上限|入场阈值|阈值|max\s*entry)\s*(?:为|是|<=|≤|:|：|=)?\s*(\d{1,3}(?:\.\d+)?)/gi,
+      )) {
+        if (isContrasted(m.index ?? 0)) continue;
+        const maxE = parseNumClaim(m[1]);
+        if (maxE !== null) rsiMaxEntryClaims.push(maxE);
+      }
+    }
+    if (bt.config.ruleType === "bollinger_reversion") {
+      for (const m of text.matchAll(
+        /(?:Bollinger|布林带?)\s*[(（]\s*(\d{1,3})\s*[,，]\s*(\d+(?:\.\d+)?)\s*[σ倍]?\s*[)）]/gi,
+      )) {
+        if (isContrasted(m.index ?? 0)) continue;
+        const p = parseIntClaim(m[1]);
+        const sd = parseNumClaim(m[2]);
+        if (p !== null && p > 0) bbPeriodClaims.push(p);
+        if (sd !== null && sd > 0) bbStdDevClaims.push(sd);
+      }
+      for (const m of text.matchAll(
+        /(?:布林带?周期|\bBB\s*period\b|\bbollinger\s*period\b)\s*(?:为|是|:|：|=)?\s*(\d{1,3})/gi,
+      )) {
+        if (isContrasted(m.index ?? 0)) continue;
+        const p = parseIntClaim(m[1]);
+        if (p !== null && p > 0) bbPeriodClaims.push(p);
+      }
+      for (const m of text.matchAll(
+        /(?:标准差倍数|布林带?标准差|\bstd\s*dev\b)\s*(?:为|是|:|：|=)?\s*(\d+(?:\.\d+)?)/gi,
+      )) {
+        if (isContrasted(m.index ?? 0)) continue;
+        const sd = parseNumClaim(m[1]);
+        if (sd !== null && sd > 0) bbStdDevClaims.push(sd);
+      }
+    }
+
+    // 7. Risk-Free Rate
+    for (const m of text.matchAll(
+      /(?:无风险利率|\brisk[-\s]?free\s*rate\b)\s*(?:为|是|设为|:|：|=|\bis\b)?\s*(\d+(?:\.\d+)?)\s*%/gi,
+    )) {
+      if (isContrasted(m.index ?? 0)) continue;
+      const v = parseNumClaim(m[1]);
+      if (v !== null) riskFreeRatePctClaims.push(v);
+    }
+
+    // 8. Backtest Date Range
+    for (const m of text.matchAll(
+      /(?:回测区间|回测周期|回测时间范围|评估区间|\bbacktest\s*(?:period|range|window)\b)\s*(?:为|是|:|：|=)?\s*((?:19|20)\d{2}-\d{2}-\d{2})\s*(?:至|到|~|～|—|–|->|→|\bto\b|-)\s*((?:19|20)\d{2}-\d{2}-\d{2})/gi,
+    )) {
+      if (isContrasted(m.index ?? 0)) continue;
+      backtestStartDateClaims.push(m[1]);
+      backtestEndDateClaims.push(m[2]);
+    }
+
+    // 9. Current Regime & Current Position
+    if (
+      /(?:当前状态|市场状态|当前仓位|期末仓位|\bcurrent\s*(?:state|regime|position)\b)/i.test(
+        text,
+      )
+    ) {
+      const regM = /\b(BULL|BEAR|NEUTRAL)\b/.exec(text);
+      if (regM) {
+        currentRegimeClaims.push(regM[1] as "BULL" | "BEAR" | "NEUTRAL");
+      }
+      const posM =
+        /(?:仓位|持仓状态|\bposition\b)[^。；;\n]{0,20}\b(LONG|CASH)\b/i.exec(
+          text,
+        );
+      if (posM) {
+        currentPositionClaims.push(posM[1].toUpperCase() as "LONG" | "CASH");
+      }
     }
   };
   const parseIntClaim = (raw: string): number | null => {
@@ -1698,6 +1941,88 @@ export function auditReportTraceability(
         ) {
           collectTimingClaimsFromText(valueCells, true);
         } else if (
+          /(?:初始资金|初始本金|起始资金|initial\s*(?:capital|cash)|starting\s*(?:capital|cash))/i.test(
+            label,
+          )
+        ) {
+          const nm =
+            /(?:¥|￥|\$|RMB|CNY)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万)?/i.exec(
+              valueCells,
+            );
+          if (nm) {
+            const rawV = parseNumClaim(nm[1]);
+            if (rawV !== null) {
+              initialCapitalClaims.push(nm[2] ? rawV * 10000 : rawV);
+            }
+          }
+        } else if (
+          /(?:佣金|手续费|commission)/i.test(label) &&
+          !/(?:总交易成本|total\s*transaction\s*cost)/i.test(label)
+        ) {
+          const cm =
+            /(?:(万分之|千分之)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％)?)/i.exec(
+              valueCells,
+            );
+          if (cm) {
+            const v = cm[2]
+              ? parseBpsClaim(cm[2], cm[1])
+              : parseBpsClaim(cm[3], cm[4] ?? "bps");
+            if (v !== null) commissionBpsClaims.push(v);
+          }
+        } else if (/(?:滑点|slippage)/i.test(label)) {
+          const sm =
+            /(?:(万分之|千分之)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％)?)/i.exec(
+              valueCells,
+            );
+          if (sm) {
+            const v = sm[2]
+              ? parseBpsClaim(sm[2], sm[1])
+              : parseBpsClaim(sm[3], sm[4] ?? "bps");
+            if (v !== null) slippageBpsClaims.push(v);
+          }
+        } else if (
+          /(?:短(?:期|均线)?周期|short\s*(?:ma\s*)?(?:period|window)|fast\s*(?:ma\s*)?(?:period|window))/i.test(
+            label,
+          )
+        ) {
+          const pm = /(\d{1,3})/.exec(valueCells);
+          if (pm) {
+            const v = parseIntClaim(pm[1]);
+            if (v !== null && v > 0) shortPeriodClaims.push(v);
+          }
+        } else if (
+          /(?:长(?:期|均线)?周期|long\s*(?:ma\s*)?(?:period|window)|slow\s*(?:ma\s*)?(?:period|window))/i.test(
+            label,
+          )
+        ) {
+          const pm = /(\d{1,3})/.exec(valueCells);
+          if (pm) {
+            const v = parseIntClaim(pm[1]);
+            if (v !== null && v > 0) longPeriodClaims.push(v);
+          }
+        } else if (/(?:均线类型|ma\s*type)/i.test(label)) {
+          collectConfigClaimsFromText(`均线类型：${valueCells}`);
+        } else if (
+          /(?:策略类型|策略规则|规则类型|strategy\s*type|rule\s*type)/i.test(
+            label,
+          )
+        ) {
+          collectConfigClaimsFromText(`策略类型：${valueCells}`);
+        } else if (
+          /(?:回测区间|回测周期|backtest\s*(?:period|range|window))/i.test(
+            label,
+          )
+        ) {
+          collectConfigClaimsFromText(`回测区间：${valueCells}`);
+        } else if (/(?:无风险利率|risk[-\s]?free\s*rate)/i.test(label)) {
+          collectConfigClaimsFromText(`无风险利率：${valueCells}`);
+        } else if (
+          /(?:交易成本|参数|配置|当前状态|市场状态|仓位|strategy\s*params?|config)/i.test(
+            label,
+          )
+        ) {
+          collectConfigClaimsFromText(`${label}：${valueCells}`);
+        } else if (
           /(?:期末(?:总)?资金|期末(?:总)?权益|最终(?:总)?资金|最终(?:总)?权益|终值资金|终值权益|final\s*(?:equity|capital)|ending\s*(?:equity|capital))/i.test(
             label,
           ) &&
@@ -1769,6 +2094,7 @@ export function auditReportTraceability(
         cleanLine,
       ),
     );
+    collectConfigClaimsFromText(cleanLine);
     if (/^\s*#{1,6}\s+/.test(rawLine)) {
       if (/(?:最大回撤|drawdown)/i.test(cleanLine)) {
         inDrawdownSection =
@@ -2585,6 +2911,272 @@ export function auditReportTraceability(
             expected: expectedLabel,
             foundInReport: true,
             claimed: expectedLabel,
+          },
+    );
+  }
+  if (initialCapitalClaims.length > 0) {
+    metricChecks.push(
+      evalFloatMetric(
+        "Initial Capital",
+        bt.config.initialCapital,
+        2,
+        Math.max(1.0, Math.abs(bt.config.initialCapital) * 0.001),
+        initialCapitalClaims,
+      ),
+    );
+  }
+  if (commissionBpsClaims.length > 0) {
+    metricChecks.push(
+      evalFloatMetric(
+        "Commission (bps)",
+        bt.config.commissionBps,
+        2,
+        0.05,
+        commissionBpsClaims,
+      ),
+    );
+  }
+  if (slippageBpsClaims.length > 0) {
+    metricChecks.push(
+      evalFloatMetric(
+        "Slippage (bps)",
+        bt.config.slippageBps,
+        2,
+        0.05,
+        slippageBpsClaims,
+      ),
+    );
+  }
+  if (bt.config.ruleType !== "bollinger_reversion") {
+    if (shortPeriodClaims.length > 0) {
+      const wrong = shortPeriodClaims.find((v) => v !== bt.config.shortPeriod);
+      metricChecks.push(
+        wrong !== undefined
+          ? {
+              label: "Short Period",
+              expected: `${bt.config.shortPeriod}`,
+              foundInReport: false,
+              claimed: `${wrong}`,
+              mismatchDetail: `待复核: Short Period claimed ${wrong}, ledger is ${bt.config.shortPeriod}`,
+            }
+          : {
+              label: "Short Period",
+              expected: `${bt.config.shortPeriod}`,
+              foundInReport: true,
+              claimed: `${bt.config.shortPeriod}`,
+            },
+      );
+    }
+    if (longPeriodClaims.length > 0) {
+      const wrong = longPeriodClaims.find((v) => v !== bt.config.longPeriod);
+      metricChecks.push(
+        wrong !== undefined
+          ? {
+              label: "Long Period",
+              expected: `${bt.config.longPeriod}`,
+              foundInReport: false,
+              claimed: `${wrong}`,
+              mismatchDetail: `待复核: Long Period claimed ${wrong}, ledger is ${bt.config.longPeriod}`,
+            }
+          : {
+              label: "Long Period",
+              expected: `${bt.config.longPeriod}`,
+              foundInReport: true,
+              claimed: `${bt.config.longPeriod}`,
+            },
+      );
+    }
+    if (maTypeClaims.length > 0) {
+      const wrong = maTypeClaims.find((t) => t !== bt.config.maType);
+      metricChecks.push(
+        wrong !== undefined
+          ? {
+              label: "MA Type",
+              expected: bt.config.maType.toUpperCase(),
+              foundInReport: false,
+              claimed: wrong.toUpperCase(),
+              mismatchDetail: `待复核: MA Type claimed ${wrong.toUpperCase()}, ledger is ${bt.config.maType.toUpperCase()}`,
+            }
+          : {
+              label: "MA Type",
+              expected: bt.config.maType.toUpperCase(),
+              foundInReport: true,
+              claimed: bt.config.maType.toUpperCase(),
+            },
+      );
+    }
+  }
+  if (ruleTypeClaims.length > 0) {
+    const wrong = ruleTypeClaims.find((r) => r !== bt.config.ruleType);
+    metricChecks.push(
+      wrong !== undefined
+        ? {
+            label: "Strategy Rule Type",
+            expected: bt.config.ruleType,
+            foundInReport: false,
+            claimed: wrong,
+            mismatchDetail: `待复核: Strategy Rule Type claimed ${wrong}, ledger is ${bt.config.ruleType}`,
+          }
+        : {
+            label: "Strategy Rule Type",
+            expected: bt.config.ruleType,
+            foundInReport: true,
+            claimed: bt.config.ruleType,
+          },
+    );
+  }
+  if (bt.config.ruleType === "ma_rsi_filter") {
+    if (rsiPeriodClaims.length > 0) {
+      const wrong = rsiPeriodClaims.find((v) => v !== bt.config.rsiPeriod);
+      metricChecks.push(
+        wrong !== undefined
+          ? {
+              label: "RSI Period",
+              expected: `${bt.config.rsiPeriod}`,
+              foundInReport: false,
+              claimed: `${wrong}`,
+              mismatchDetail: `待复核: RSI Period claimed ${wrong}, ledger is ${bt.config.rsiPeriod}`,
+            }
+          : {
+              label: "RSI Period",
+              expected: `${bt.config.rsiPeriod}`,
+              foundInReport: true,
+              claimed: `${bt.config.rsiPeriod}`,
+            },
+      );
+    }
+    if (rsiMaxEntryClaims.length > 0) {
+      metricChecks.push(
+        evalFloatMetric(
+          "RSI Max Entry",
+          bt.config.rsiMaxEntry,
+          1,
+          0.1,
+          rsiMaxEntryClaims,
+        ),
+      );
+    }
+  }
+  if (bt.config.ruleType === "bollinger_reversion") {
+    if (bbPeriodClaims.length > 0) {
+      const wrong = bbPeriodClaims.find((v) => v !== bt.config.bbPeriod);
+      metricChecks.push(
+        wrong !== undefined
+          ? {
+              label: "Bollinger Period",
+              expected: `${bt.config.bbPeriod}`,
+              foundInReport: false,
+              claimed: `${wrong}`,
+              mismatchDetail: `待复核: Bollinger Period claimed ${wrong}, ledger is ${bt.config.bbPeriod}`,
+            }
+          : {
+              label: "Bollinger Period",
+              expected: `${bt.config.bbPeriod}`,
+              foundInReport: true,
+              claimed: `${bt.config.bbPeriod}`,
+            },
+      );
+    }
+    if (bbStdDevClaims.length > 0) {
+      metricChecks.push(
+        evalFloatMetric(
+          "Bollinger StdDev",
+          bt.config.bbStdDev,
+          2,
+          0.05,
+          bbStdDevClaims,
+        ),
+      );
+    }
+  }
+  if (riskFreeRatePctClaims.length > 0) {
+    metricChecks.push(
+      evalFloatMetric(
+        "Risk-Free Rate (%)",
+        bt.config.riskFreeRate * 100,
+        2,
+        0.05,
+        riskFreeRatePctClaims,
+      ),
+    );
+  }
+  if (backtestStartDateClaims.length > 0) {
+    const wrong = backtestStartDateClaims.find(
+      (d) => d !== bt.effectiveStartDate,
+    );
+    metricChecks.push(
+      wrong !== undefined
+        ? {
+            label: "Backtest Start Date",
+            expected: bt.effectiveStartDate,
+            foundInReport: false,
+            claimed: wrong,
+            mismatchDetail: `待复核: Backtest Start Date claimed ${wrong}, ledger is ${bt.effectiveStartDate}`,
+          }
+        : {
+            label: "Backtest Start Date",
+            expected: bt.effectiveStartDate,
+            foundInReport: true,
+            claimed: bt.effectiveStartDate,
+          },
+    );
+  }
+  if (backtestEndDateClaims.length > 0) {
+    const wrong = backtestEndDateClaims.find((d) => d !== bt.effectiveEndDate);
+    metricChecks.push(
+      wrong !== undefined
+        ? {
+            label: "Backtest End Date",
+            expected: bt.effectiveEndDate,
+            foundInReport: false,
+            claimed: wrong,
+            mismatchDetail: `待复核: Backtest End Date claimed ${wrong}, ledger is ${bt.effectiveEndDate}`,
+          }
+        : {
+            label: "Backtest End Date",
+            expected: bt.effectiveEndDate,
+            foundInReport: true,
+            claimed: bt.effectiveEndDate,
+          },
+    );
+  }
+  if (currentRegimeClaims.length > 0) {
+    const wrong = currentRegimeClaims.find((r) => r !== bt.extra.currentRegime);
+    metricChecks.push(
+      wrong !== undefined
+        ? {
+            label: "Current Regime",
+            expected: bt.extra.currentRegime,
+            foundInReport: false,
+            claimed: wrong,
+            mismatchDetail: `待复核: Current Regime claimed ${wrong}, ledger is ${bt.extra.currentRegime}`,
+          }
+        : {
+            label: "Current Regime",
+            expected: bt.extra.currentRegime,
+            foundInReport: true,
+            claimed: bt.extra.currentRegime,
+          },
+    );
+  }
+  if (currentPositionClaims.length > 0) {
+    const wrong = currentPositionClaims.find(
+      (p) => p !== bt.extra.currentPosition,
+    );
+    metricChecks.push(
+      wrong !== undefined
+        ? {
+            label: "Current Position",
+            expected: bt.extra.currentPosition,
+            foundInReport: false,
+            claimed: wrong,
+            mismatchDetail: `待复核: Current Position claimed ${wrong}, ledger is ${bt.extra.currentPosition}`,
+          }
+        : {
+            label: "Current Position",
+            expected: bt.extra.currentPosition,
+            foundInReport: true,
+            claimed: bt.extra.currentPosition,
           },
     );
   }
