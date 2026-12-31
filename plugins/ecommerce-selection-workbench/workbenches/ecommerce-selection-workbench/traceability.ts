@@ -987,10 +987,29 @@ function extractSkuMetricClaims(
       } else if (
         !pctMatch &&
         numMatch &&
-        /(?:原价|日常价|吊牌价|标价|挂牌价|折前(?:售)?价|促销前(?:售)?价|售价|单价|pre[- ]?(?:promo\s*)?price|sale\s*price|list\s*price|^price$)/i.test(
+        /(?:(?:促销|活动|大促)后?(?:价|价格|售价|单价)|折后(?:价|价格|售价|单价)|券后(?:价|价格|售价|单价)|到手(?:价|单价)|(?:post[- ]?promo|promo(?:tion)?|discounted)\s*(?:sale\s*|unit\s*)?price)/i.test(
           h,
         ) &&
-        !/(?:促销(?!前)|折后|活动(?!前)|大促(?!前)|promo(?!.*pre)|post|discount|成本|cost|毛利|gp|净|net)/i.test(
+        !/(?:促销前|活动前|大促前|折前|pre[- ]?promo|变化|降幅|差|率|margin|毛利|gp|净|net|成本|cost)/i.test(
+          h,
+        )
+      ) {
+        if (sim) {
+          const val = Number(numMatch[1].replace(/,/g, ""));
+          addCheck(
+            "Promo Price",
+            val.toFixed(2),
+            sim.postSalePrice.toFixed(2),
+            numClose(val, sim.postSalePrice),
+          );
+        }
+      } else if (
+        !pctMatch &&
+        numMatch &&
+        /(?:原价|日常价|吊牌价|标价|挂牌价|折前(?:售)?价|促销前(?:售)?价|活动前(?:售)?价|售价|单价|pre[- ]?(?:promo\s*)?price|sale\s*price|list\s*price|^price$)/i.test(
+          h,
+        ) &&
+        !/(?:促销(?!前)|折后|券后|到手|活动(?!前)|大促(?!前)|promo(?!.*pre)|post|discount|成本|cost|毛利|gp|净|net)/i.test(
           h,
         )
       ) {
@@ -1018,22 +1037,6 @@ function extractSkuMetricClaims(
           product.unitCost.toFixed(2),
           numClose(val, product.unitCost),
         );
-      } else if (
-        !pctMatch &&
-        numMatch &&
-        /(?:促销(?:价|售价|单价)|折后(?:价|售价|单价)|活动(?:价|售价)|promo(?:tion)?\s*price|discounted\s*price|post[- ]?(?:promo\s*)?(?:sale\s*)?price)/i.test(
-          h,
-        )
-      ) {
-        if (sim) {
-          const val = Number(numMatch[1].replace(/,/g, ""));
-          addCheck(
-            "Promo Price",
-            val.toFixed(2),
-            sim.postSalePrice.toFixed(2),
-            numClose(val, sim.postSalePrice),
-          );
-        }
       } else if (
         !pctMatch &&
         /^(?:行号|原始行号|来源行|行|row|row\s*#?|source\s*row)$/i.test(h)
@@ -1201,6 +1204,7 @@ function extractSkuMetricClaims(
       );
     }
 
+    const promoPriceRanges: Array<[number, number]> = [];
     // 2d. Break-even lift % and break-even units (split by gross profit vs net contribution)
     if (sim) {
       for (const m of text.matchAll(
@@ -1344,10 +1348,12 @@ function extractSkuMetricClaims(
         return val;
       };
 
-      // 2d-v. Promo Price in prose (e.g. "促销价 101.15 元", "折后价 ¥101.15", "promo price 101.15")
+      // 2d-v. Promo Price in prose (e.g. "促销价 101.15 元", "促销后单价为 101.15 元", "折后单价 ¥101.15", "post-promo unit price 101.15")
       const promoPriceRe =
-        /(?:促销(?:价|售价|单价)|折后(?:价|售价|单价)|活动(?:价|售价)|大促(?:价|售价)|\bpromo(?:tion)?\s*(?:sale\s*)?price\b|\bdiscounted\s*(?:sale\s*)?price\b|\bpost[- ]?promo\s*(?:sale\s*)?price\b)\s*(?:为|是|降至|降为|调整为|约|约为|:|：|=|\bis\b|\bat\b|\bof\b)?\s*([+−-])?\s*(?:¥|￥|\$|RMB|CNY)?\s*([+−-]?\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(?:元|块|RMB|CNY))?(?!\s*(?:%|折|件|台|套|个|只|天|日))/gi;
+        /(?:(?:促销|活动|大促)后?(?:价|价格|售价|单价)|折后(?:价|价格|售价|单价)|券后(?:价|价格|售价|单价)|到手(?:价|单价)|\b(?:post[- ]?promo|promo(?:tion)?|discounted)\s*(?:sale\s*|unit\s*)?price\b)(?!\s*(?:下降|降幅|折扣|差|优势|带|区间|段|敏感|偏高|偏低|毛利|净贡献|成本))\s*(?:为|是|降至|降为|调整为|约|约为|:|：|=|\bis\b|\bat\b|\bof\b)?\s*([+−-])?\s*(?:¥|￥|\$|RMB|CNY)?\s*([+−-]?\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(?:元|块|RMB|CNY))?(?!\s*(?:%|折|件|台|套|个|只|天|日))/gi;
       for (const m of text.matchAll(promoPriceRe)) {
+        const s = m.index ?? 0;
+        promoPriceRanges.push([s, s + m[0].length]);
         const val = parseSignedCurrency(m[1], m[2]);
         if (!Number.isFinite(val)) continue;
         addCheck(
@@ -1420,9 +1426,13 @@ function extractSkuMetricClaims(
       /(?:原价|日常价|吊牌价|标价|挂牌价|折前(?:售)?价|促销前(?:售)?价|活动前(?:售)?价|售价|单价|\b(?:original|list|regular|pre[- ]?promo)\s+(?:sale\s+)?price\b|\bsale\s+price\b|\bprice\b)(?!\s*(?:下降|降幅|折扣|差|优势|带|区间|段|敏感|偏高|偏低))\s*(?:为|是|达|约|约为|从\s*(?:¥|￥|\$)?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:元|块)?\s*(?:改|调|升|降|虚报|写)?(?:为|至|成)|[:：=]|\bis\b|\bat\b|\bof\b)?\s*(?:¥|￥|\$|RMB|CNY)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(?:元|块|RMB|CNY))?(?!\s*(?:%|折|件|台|套|个|只|天|日|人|条|次|倍|[-~～]\s*\d))/gi;
     for (const m of text.matchAll(salePriceProseRe)) {
       const s = m.index ?? 0;
+      const e = s + m[0].length;
+      if (promoPriceRanges.some(([ps, pe]) => s < pe && e > ps)) {
+        continue;
+      }
       const before = text.slice(Math.max(0, s - 14), s);
       if (
-        /(?:促销|折后|活动|大促|特惠|清仓|秒杀|券后|到手|目标|竞品|同行|平均|客单|成本|进货|promo(?:tion)?|discounted|post[- ]?promo|target|competitor|avg|average|cost)\s*$/i.test(
+        /(?:(?:促销|活动|大促)后?|折后|特惠|清仓|秒杀|券后|到手|目标|竞品|同行|平均|客单|成本|进货|promo(?:tion)?|discounted|post[- ]?promo|target|competitor|avg|average|cost)\s*$/i.test(
           before,
         )
       ) {

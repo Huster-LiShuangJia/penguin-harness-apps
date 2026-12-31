@@ -812,5 +812,42 @@ describe("ecommerce-selection-workbench HTTP handler", () => {
           .traceability.passed,
       ).toBe(false);
     }
+
+    // Unified "促销后单价" recognition in BOTH table and prose (SKU-105 promo=101.15, wrong=109.15, list=119)
+    for (const goodPromoReply of [
+      `${intro}\n| SKU | 促销后单价 |\n| --- | ---: |\n| SKU-105 | 101.15 |`,
+      `${intro}\n主推 SKU-105，促销后单价为 101.15 元。`,
+    ]) {
+      reply = goodPromoReply;
+      const rGoodPromo = await handler.handle(
+        mkReq("POST", "/agent/report", { language: "zh" }),
+      );
+      expect(
+        (
+          rGoodPromo.body as {
+            report: { traceability: { passed: boolean; scorePct: number } };
+          }
+        ).report.traceability,
+      ).toMatchObject({ passed: true, scorePct: 100 });
+    }
+
+    for (const badPromoReply of [
+      `${intro}\n| SKU | 促销后单价 |\n| --- | ---: |\n| SKU-105 | 109.15 |`,
+      `${intro}\n| SKU | 促销后单价 |\n| --- | ---: |\n| SKU-105 | 119 |`,
+      `${intro}\n主推 SKU-105，促销后单价为 109.15 元。`,
+      `${intro}\n主推 SKU-105，促销后单价为 119 元。`,
+    ]) {
+      reply = badPromoReply;
+      const rBadPromo = await handler.handle(
+        mkReq("POST", "/agent/report", { language: "zh" }),
+      );
+      expect(
+        (
+          rBadPromo.body as {
+            report: { traceability: { passed: boolean; scorePct: number } };
+          }
+        ).report.traceability.passed,
+      ).toBe(false);
+    }
   });
 });
