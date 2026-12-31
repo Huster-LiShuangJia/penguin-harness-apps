@@ -722,10 +722,40 @@ describe("Market Research Workbench HTTP handler", () => {
         "**标的资产**：沪深 300（000300.SH）",
       ),
       baseReport.replace("持仓 24 天", "持仓 999 天"),
+      baseReport.replace(
+        "佣金（bps）：0，滑点（bps）：0",
+        "佣金和滑点分别为 99 bps 和 99 bps",
+      ),
+      baseReport.replace(
+        "T+1 收盘价成交 (T+1 Close)",
+        "T+0 收盘价成交 (T+0 Close)",
+      ),
+      baseReport.replace(
+        "T+1 收盘价成交 (T+1 Close)",
+        "T+1 开盘价成交 (T+1 Open)",
+      ),
+      baseReport.replace("短周期：20 日", "短周期：-20 日"),
+      baseReport.replace("短周期：20 日", "短周期：20.5 日"),
+      baseReport.replace("初始资金：100,000 元", "初始资金：-100,000 元"),
     ]) {
       const bad = await runCase(mutated);
       expect(bad.passed).toBe(false);
       expect(bad.scorePct).toBeLessThan(100);
     }
+
+    // Paired true zero fees ("佣金和滑点分别为 0 bps 和 0 bps") and anti-lookahead disclaimer ("非 T+0") still pass 100%
+    const okPaired = await runCase(
+      baseReport
+        .replace(
+          "佣金（bps）：0，滑点（bps）：0",
+          "佣金和滑点分别为 0 bps 和 0 bps",
+        )
+        .replace(
+          "T+1 收盘价成交 (T+1 Close)",
+          "T+1 收盘价成交 (T+1 Close)（非 T+0 成交，杜绝未来函数）",
+        ),
+    );
+    expect(okPaired.passed).toBe(true);
+    expect(okPaired.scorePct).toBe(100);
   });
 });

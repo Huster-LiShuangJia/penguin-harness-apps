@@ -1158,7 +1158,7 @@ export function auditReportTraceability(
   const benchmarkFinalNavClaims: number[] = [];
   const strategyFinalEquityClaims: number[] = [];
   const benchmarkFinalEquityClaims: number[] = [];
-  const executionTimingClaims: Array<"t1_close" | "t1_open"> = [];
+  const executionTimingClaims: string[] = [];
   const initialCapitalClaims: number[] = [];
   const commissionBpsClaims: number[] = [];
   const slippageBpsClaims: number[] = [];
@@ -1180,29 +1180,78 @@ export function auditReportTraceability(
   const datasetSymbolClaims: string[] = [];
   const datasetAssetMismatchClaims: string[] = [];
   const CONTRAST_TIMING_PREFIX_RE =
-    /(?:相比|对比|而非|而不是|区别于|不同于|而非采用|vs\.?|versus|compared\s+(?:to|with)|rather\s+than|instead\s+of|\bnot\b)\s*$/i;
+    /(?:相比|对比|而非|而不是|并非|区别于|不同于|而非采用|非|无|杜绝|避免|禁止|不用|不采用|vs\.?|versus|compared\s+(?:to|with)|rather\s+than|instead\s+of|avoid(?:ing)?|without|\bnot\b|\bno\b)\s*$/i;
   const collectTimingClaimsFromText = (
     text: string,
     allowBareCloseOpen = false,
   ): void => {
-    const closeRe =
-      /(?:\bT\s*\+\s*1\s*(?:Close|收盘(?:价)?(?:成交)?)\b|\bT\s*\+\s*1\s*收盘(?:价)?(?:成交)?|次日收盘(?:价)?(?:成交)?|下一交易日收盘(?:价)?(?:成交)?|\bnext[-\s]?day\s+close\b)/gi;
-    const openRe =
-      /(?:\bT\s*\+\s*1\s*(?:Open|开盘(?:价)?(?:成交)?)\b|\bT\s*\+\s*1\s*开盘(?:价)?(?:成交)?|次日开盘(?:价)?(?:成交)?|下一交易日开盘(?:价)?(?:成交)?|\bnext[-\s]?day\s+open\b)/gi;
+    const tPlusExplicitRe =
+      /\bT\s*\+\s*(\d+)\s*(Close|Open|收盘(?:价)?(?:成交)?|开盘(?:价)?(?:成交)?)/gi;
+    const nextCloseRe =
+      /(?:次日收盘(?:价)?(?:成交)?|下一交易日收盘(?:价)?(?:成交)?|\bnext[-\s]?day\s+close\b)/gi;
+    const nextOpenRe =
+      /(?:次日开盘(?:价)?(?:成交)?|下一交易日开盘(?:价)?(?:成交)?|\bnext[-\s]?day\s+open\b)/gi;
+    const sameDayCloseRe =
+      /(?:当日收盘(?:价)?(?:成交)?|当天收盘(?:价)?(?:成交)?|\bsame[-\s]?day\s+close\b)/gi;
+    const sameDayOpenRe =
+      /(?:当日开盘(?:价)?(?:成交)?|当天开盘(?:价)?(?:成交)?|\bsame[-\s]?day\s+open\b)/gi;
     let matchedExplicit = false;
-    for (const m of text.matchAll(closeRe)) {
+    const matchedRanges: Array<[number, number]> = [];
+    const overlapsMatched = (s: number, e: number): boolean =>
+      matchedRanges.some(([rs, re]) => s < re && e > rs);
+
+    for (const m of text.matchAll(tPlusExplicitRe)) {
       const idx = m.index ?? 0;
-      const before = text.slice(Math.max(0, idx - 16), idx);
+      const before = text.slice(Math.max(0, idx - 18), idx);
+      if (CONTRAST_TIMING_PREFIX_RE.test(before)) continue;
+      const day = Number(m[1]);
+      const side = /^(?:open|开盘)/i.test(m[2]) ? "open" : "close";
+      executionTimingClaims.push(`t${day}_${side}`);
+      matchedRanges.push([idx, idx + m[0].length]);
+      matchedExplicit = true;
+    }
+    for (const m of text.matchAll(nextCloseRe)) {
+      const idx = m.index ?? 0;
+      const before = text.slice(Math.max(0, idx - 18), idx);
       if (CONTRAST_TIMING_PREFIX_RE.test(before)) continue;
       executionTimingClaims.push("t1_close");
       matchedExplicit = true;
     }
-    for (const m of text.matchAll(openRe)) {
+    for (const m of text.matchAll(nextOpenRe)) {
       const idx = m.index ?? 0;
-      const before = text.slice(Math.max(0, idx - 16), idx);
+      const before = text.slice(Math.max(0, idx - 18), idx);
       if (CONTRAST_TIMING_PREFIX_RE.test(before)) continue;
       executionTimingClaims.push("t1_open");
       matchedExplicit = true;
+    }
+    for (const m of text.matchAll(sameDayCloseRe)) {
+      const idx = m.index ?? 0;
+      const before = text.slice(Math.max(0, idx - 18), idx);
+      if (CONTRAST_TIMING_PREFIX_RE.test(before)) continue;
+      executionTimingClaims.push("t0_close");
+      matchedExplicit = true;
+    }
+    for (const m of text.matchAll(sameDayOpenRe)) {
+      const idx = m.index ?? 0;
+      const before = text.slice(Math.max(0, idx - 18), idx);
+      if (CONTRAST_TIMING_PREFIX_RE.test(before)) continue;
+      executionTimingClaims.push("t0_open");
+      matchedExplicit = true;
+    }
+    // Catch bare non-T+1 day offsets like "执行时机：T+0 成交" or "T+2 execution"
+    if (
+      allowBareCloseOpen ||
+      /(?:执行时机|成交|撮合|execution|fill|order)/i.test(text)
+    ) {
+      for (const m of text.matchAll(/\bT\s*\+\s*(0|[2-9]\d*)\b/gi)) {
+        const idx = m.index ?? 0;
+        const end = idx + m[0].length;
+        if (overlapsMatched(idx, end)) continue;
+        const before = text.slice(Math.max(0, idx - 18), idx);
+        if (CONTRAST_TIMING_PREFIX_RE.test(before)) continue;
+        executionTimingClaims.push(`t${Number(m[1])}`);
+        matchedExplicit = true;
+      }
     }
     if (allowBareCloseOpen && !matchedExplicit) {
       const hasClose = /(?:收盘价?|\bclose\b)/i.test(text);
@@ -1211,8 +1260,13 @@ export function auditReportTraceability(
       else if (hasOpen && !hasClose) executionTimingClaims.push("t1_open");
     }
   };
+  const parseSignedNumClaim = (raw: string): number | null => {
+    const cleaned = raw.replace(/,/g, "").replace(/−/g, "-").trim();
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : null;
+  };
   const parseBpsClaim = (numRaw: string, unitRaw: string): number | null => {
-    const val = parseNumClaim(numRaw);
+    const val = parseSignedNumClaim(numRaw);
     if (val === null) return null;
     const u = unitRaw.toLowerCase().trim();
     if (u === "%" || u === "％") return val * 100;
@@ -1298,22 +1352,57 @@ export function auditReportTraceability(
       }
     }
 
-    // 1. Initial Capital (supports optional unit inside label parentheses, e.g. "初始资金（元）：900,000")
+    // 1. Initial Capital (supports optional unit inside label parentheses & signed values like "初始资金：-100,000 元")
     const initCapRe =
-      /(?:初始资金|初始本金|起始资金|本金规模|\binitial\s*(?:capital|cash)\b|\bstarting\s*(?:capital|cash)\b)\s*(?:[（(]\s*(?:元|万元|万|RMB|CNY|USD|\$|¥|￥)\s*[)）])?\s*(?:为|是|设为|设定为|:|：|=|\bis\b|\bof\b)?\s*(?:¥|￥|\$|RMB|CNY)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万)?/gi;
+      /(?:初始资金|初始本金|起始资金|本金规模|\binitial\s*(?:capital|cash)\b|\bstarting\s*(?:capital|cash)\b)\s*(?:[（(]\s*(元|万元|万|RMB|CNY|USD|\$|¥|￥)\s*[)）])?\s*(?:为|是|设为|设定为|:|：|=|\bis\b|\bof\b)?\s*([+−-])?\s*(?:¥|￥|\$|RMB|CNY)?\s*([+−-]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(万)?/gi;
     for (const m of text.matchAll(initCapRe)) {
       if (isContrasted(m.index ?? 0)) continue;
-      const raw = parseNumClaim(m[1]);
+      let raw = parseSignedNumClaim(m[3]);
       if (raw !== null) {
-        initialCapitalClaims.push(m[2] ? raw * 10000 : raw);
+        if ((m[2] === "-" || m[2] === "−") && raw > 0) raw = -raw;
+        const isWan = Boolean(m[4]) || m[1] === "万" || m[1] === "万元";
+        initialCapitalClaims.push(isWan ? raw * 10000 : raw);
       }
     }
 
-    // 2. Commission & Slippage (combined & individual)
+    // 2. Commission & Slippage (paired two-value, combined shared-value, & individual)
+    const pairedCostRanges: Array<[number, number]> = [];
+    const overlapsPairedCost = (s: number, e: number): boolean =>
+      pairedCostRanges.some(([rs, re]) => s < re && e > rs);
+
+    // 2a. Paired two-value phrasing (e.g. "佣金和滑点分别为 99 bps 和 99 bps", "commission and slippage are 5 bps and 10 bps")
+    const pairedCostRe =
+      /(?:((?:单边)?(?:交易佣金|佣金|手续费|\bcommission(?:\s*rate)?\b))\s*(?:[、,，/]|和|与|及|\band\b)\s*((?:单边)?(?:滑点|\bslippage\b))|((?:单边)?(?:滑点|\bslippage\b))\s*(?:[、,，/]|和|与|及|\band\b)\s*((?:单边)?(?:交易佣金|佣金|手续费|\bcommission(?:\s*rate)?\b)))\s*(?:率|费率)?\s*(?:[（(]\s*(bps|bp|基点|%|％)\s*[)）])?\s*(?:分别(?:为|是|设为|设定为)?|为|是|设为|设定为|:|：|=|\bare\s+(?:respectively\s+)?|\bis\b)?\s*(?:(万分之|千分之)\s*([+−-]?\d+(?:\.\d+)?)|([+−-]?\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％)?)\s*(?:[、,，/]|和|与|及|\band\b)\s*(?:(万分之|千分之)\s*([+−-]?\d+(?:\.\d+)?)|([+−-]?\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％)?)/gi;
+    for (const m of text.matchAll(pairedCostRe)) {
+      const idx = m.index ?? 0;
+      if (isContrasted(idx)) continue;
+      const commFirst = Boolean(m[1]);
+      const labelUnit = m[5];
+      const u1 = m[6] ?? m[9] ?? m[13] ?? labelUnit;
+      const n1 = m[7] ?? m[8];
+      const u2 = m[10] ?? m[13] ?? m[9] ?? labelUnit;
+      const n2 = m[11] ?? m[12];
+      if (!n1 || !n2 || (!u1 && !u2)) continue;
+      const v1 = parseBpsClaim(n1, u1 ?? "bps");
+      const v2 = parseBpsClaim(n2, u2 ?? "bps");
+      if (v1 !== null && v2 !== null) {
+        pairedCostRanges.push([idx, idx + m[0].length]);
+        if (commFirst) {
+          commissionBpsClaims.push(v1);
+          slippageBpsClaims.push(v2);
+        } else {
+          slippageBpsClaims.push(v1);
+          commissionBpsClaims.push(v2);
+        }
+      }
+    }
+
     const combinedCostRe =
-      /(?:(?:单边)?(?:佣金|手续费|commission)\s*(?:[、,，/]|和|与|及|\band\b)\s*(?:单边)?(?:滑点|slippage)|(?:单边)?(?:滑点|slippage)\s*(?:[、,，/]|和|与|及|\band\b)\s*(?:单边)?(?:佣金|手续费|commission))\s*(?:率|费率)?\s*(?:为|是|均为|设为|各为?|均|各|:|：|=|\bis\b|\bare\b|\bof\b)?\s*(?:(万分之|千分之)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％))/gi;
+      /(?:(?:单边)?(?:佣金|手续费|commission)\s*(?:[、,，/]|和|与|及|\band\b)\s*(?:单边)?(?:滑点|slippage)|(?:单边)?(?:滑点|slippage)\s*(?:[、,，/]|和|与|及|\band\b)\s*(?:单边)?(?:佣金|手续费|commission))\s*(?:率|费率)?\s*(?!分别)(?:为|是|均为|设为|各为?|均|各|:|：|=|\bis\b|\bare\b|\bof\b)?\s*(?:(万分之|千分之)\s*([+−-]?\d+(?:\.\d+)?)|([+−-]?\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％))/gi;
     for (const m of text.matchAll(combinedCostRe)) {
-      if (isContrasted(m.index ?? 0)) continue;
+      const idx = m.index ?? 0;
+      if (isContrasted(idx) || overlapsPairedCost(idx, idx + m[0].length))
+        continue;
       const v = m[2] ? parseBpsClaim(m[2], m[1]) : parseBpsClaim(m[3], m[4]);
       if (v !== null) {
         commissionBpsClaims.push(v);
@@ -1330,16 +1419,20 @@ export function auditReportTraceability(
     }
 
     const commRe =
-      /(?:单边)?(?:交易佣金|佣金|手续费|\bcommission(?:\s*rate)?\b)\s*(?:率|费率)?\s*(?:为|是|设为|各为?|约|:|：|=|\bis\b|\bof\b)?\s*(?:(万分之|千分之)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％))/gi;
+      /(?:单边)?(?:交易佣金|佣金|手续费|\bcommission(?:\s*rate)?\b)\s*(?:率|费率)?\s*(?:为|是|设为|各为?|约|:|：|=|\bis\b|\bof\b)?\s*(?:(万分之|千分之)\s*([+−-]?\d+(?:\.\d+)?)|([+−-]?\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％))/gi;
     for (const m of text.matchAll(commRe)) {
-      if (isContrasted(m.index ?? 0)) continue;
+      const idx = m.index ?? 0;
+      if (isContrasted(idx) || overlapsPairedCost(idx, idx + m[0].length))
+        continue;
       const v = m[2] ? parseBpsClaim(m[2], m[1]) : parseBpsClaim(m[3], m[4]);
       if (v !== null) commissionBpsClaims.push(v);
     }
     const commLabelUnitRe =
-      /(?:单边)?(?:交易佣金|佣金|手续费|\bcommission(?:\s*rate)?\b)\s*(?:率|费率)?\s*[（(]\s*(bps|bp|基点|%|％)\s*[)）]\s*(?:为|是|设为|各为?|约|:|：|=|\bis\b|\bof\b)?\s*(\d+(?:\.\d+)?)/gi;
+      /(?:单边)?(?:交易佣金|佣金|手续费|\bcommission(?:\s*rate)?\b)\s*(?:率|费率)?\s*[（(]\s*(bps|bp|基点|%|％)\s*[)）]\s*(?:为|是|设为|各为?|约|:|：|=|\bis\b|\bof\b)?\s*([+−-]?\d+(?:\.\d+)?)/gi;
     for (const m of text.matchAll(commLabelUnitRe)) {
-      if (isContrasted(m.index ?? 0)) continue;
+      const idx = m.index ?? 0;
+      if (isContrasted(idx) || overlapsPairedCost(idx, idx + m[0].length))
+        continue;
       const v = parseBpsClaim(m[2], m[1]);
       if (v !== null) commissionBpsClaims.push(v);
     }
@@ -1348,23 +1441,29 @@ export function auditReportTraceability(
     }
 
     const slipRe =
-      /(?:单边)?(?:滑点|\bslippage\b)\s*(?:率|假设)?\s*(?:为|是|设为|各为?|约|:|：|=|\bis\b|\bof\b)?\s*(?:(万分之|千分之)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％))/gi;
+      /(?:单边)?(?:滑点|\bslippage\b)\s*(?:率|假设)?\s*(?:为|是|设为|各为?|约|:|：|=|\bis\b|\bof\b)?\s*(?:(万分之|千分之)\s*([+−-]?\d+(?:\.\d+)?)|([+−-]?\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％))/gi;
     for (const m of text.matchAll(slipRe)) {
-      if (isContrasted(m.index ?? 0)) continue;
+      const idx = m.index ?? 0;
+      if (isContrasted(idx) || overlapsPairedCost(idx, idx + m[0].length))
+        continue;
       const v = m[2] ? parseBpsClaim(m[2], m[1]) : parseBpsClaim(m[3], m[4]);
       if (v !== null) slippageBpsClaims.push(v);
     }
     const slipLabelUnitRe =
-      /(?:单边)?(?:滑点|\bslippage\b)\s*(?:率|假设)?\s*[（(]\s*(bps|bp|基点|%|％)\s*[)）]\s*(?:为|是|设为|各为?|约|:|：|=|\bis\b|\bof\b)?\s*(\d+(?:\.\d+)?)/gi;
+      /(?:单边)?(?:滑点|\bslippage\b)\s*(?:率|假设)?\s*[（(]\s*(bps|bp|基点|%|％)\s*[)）]\s*(?:为|是|设为|各为?|约|:|：|=|\bis\b|\bof\b)?\s*([+−-]?\d+(?:\.\d+)?)/gi;
     for (const m of text.matchAll(slipLabelUnitRe)) {
-      if (isContrasted(m.index ?? 0)) continue;
+      const idx = m.index ?? 0;
+      if (isContrasted(idx) || overlapsPairedCost(idx, idx + m[0].length))
+        continue;
       const v = parseBpsClaim(m[2], m[1]);
       if (v !== null) slippageBpsClaims.push(v);
     }
     const combinedLabelUnitRe =
-      /(?:(?:单边)?(?:佣金|手续费|commission)\s*(?:[、,，/]|和|与|及|\band\b)\s*(?:单边)?(?:滑点|slippage)|(?:单边)?(?:滑点|slippage)\s*(?:[、,，/]|和|与|及|\band\b)\s*(?:单边)?(?:佣金|手续费|commission))\s*[（(]\s*(bps|bp|基点|%|％)\s*[)）]\s*(?:为|是|均为|设为|各为?|均|各|:|：|=|\bis\b|\bare\b)?\s*(\d+(?:\.\d+)?)/gi;
+      /(?:(?:单边)?(?:佣金|手续费|commission)\s*(?:[、,，/]|和|与|及|\band\b)\s*(?:单边)?(?:滑点|slippage)|(?:单边)?(?:滑点|slippage)\s*(?:[、,，/]|和|与|及|\band\b)\s*(?:单边)?(?:佣金|手续费|commission))\s*[（(]\s*(bps|bp|基点|%|％)\s*[)）]\s*(?!分别)(?:为|是|均为|设为|各为?|均|各|:|：|=|\bis\b|\bare\b)?\s*([+−-]?\d+(?:\.\d+)?)/gi;
     for (const m of text.matchAll(combinedLabelUnitRe)) {
-      if (isContrasted(m.index ?? 0)) continue;
+      const idx = m.index ?? 0;
+      if (isContrasted(idx) || overlapsPairedCost(idx, idx + m[0].length))
+        continue;
       const v = parseBpsClaim(m[2], m[1]);
       if (v !== null) {
         commissionBpsClaims.push(v);
@@ -1375,39 +1474,40 @@ export function auditReportTraceability(
       slippageBpsClaims.push(0);
     }
 
-    // 3. Short / Long MA periods (individual labels + unit-in-label + explicit MA/周期 N/M pairs; accept 0 to flag invalid 0-day claims)
+    // 3. Short / Long MA periods (individual labels + unit-in-label + explicit MA/周期 N/M pairs;
+    //    capture signed & decimal numbers so invalid claims like -20, 0, or 20.5 are flagged)
     const shortRe =
-      /(?:短(?:期|均线)?周期|短期均线(?:周期)?|\bshort\s*(?:ma\s*)?(?:period|window)\b|\bfast\s*(?:ma\s*)?(?:period|window)\b)\s*(?:[（(]\s*(?:日|天|根|bars?|days?)\s*[)）])?\s*(?:为|是|设为|:|：|=|\bis\b|\bof\b)?\s*(\d{1,3})\s*(?:日|天|根|bars?|days?)?/gi;
+      /(?:短(?:期|均线)?周期|短期均线(?:周期)?|\bshort\s*(?:ma\s*)?(?:period|window)\b|\bfast\s*(?:ma\s*)?(?:period|window)\b)\s*(?:[（(]\s*(?:日|天|根|bars?|days?)\s*[)）])?\s*(?:为|是|设为|:|：|=|\bis\b|\bof\b)?\s*([+−-]?\d{1,4}(?:\.\d+)?)(?!\s*%)\s*(?:日|天|根|bars?|days?)?/gi;
     for (const m of text.matchAll(shortRe)) {
       if (isContrasted(m.index ?? 0)) continue;
-      const v = parseIntClaim(m[1]);
-      if (v !== null && v >= 0) shortPeriodClaims.push(v);
+      const v = parseSignedNumClaim(m[1]);
+      if (v !== null) shortPeriodClaims.push(v);
     }
     const longRe =
-      /(?:长(?:期|均线)?周期|长期均线(?:周期)?|\blong\s*(?:ma\s*)?(?:period|window)\b|\bslow\s*(?:ma\s*)?(?:period|window)\b)\s*(?:[（(]\s*(?:日|天|根|bars?|days?)\s*[)）])?\s*(?:为|是|设为|:|：|=|\bis\b|\bof\b)?\s*(\d{1,3})\s*(?:日|天|根|bars?|days?)?/gi;
+      /(?:长(?:期|均线)?周期|长期均线(?:周期)?|\blong\s*(?:ma\s*)?(?:period|window)\b|\bslow\s*(?:ma\s*)?(?:period|window)\b)\s*(?:[（(]\s*(?:日|天|根|bars?|days?)\s*[)）])?\s*(?:为|是|设为|:|：|=|\bis\b|\bof\b)?\s*([+−-]?\d{1,4}(?:\.\d+)?)(?!\s*%)\s*(?:日|天|根|bars?|days?)?/gi;
     for (const m of text.matchAll(longRe)) {
       if (isContrasted(m.index ?? 0)) continue;
-      const v = parseIntClaim(m[1]);
-      if (v !== null && v >= 0) longPeriodClaims.push(v);
+      const v = parseSignedNumClaim(m[1]);
+      if (v !== null) longPeriodClaims.push(v);
     }
     const pairPrefixRe =
-      /(?:短长周期|短\s*[/／]\s*长周期|均线周期|均线参数|双均线(?:参数|周期)?|\b(?:SMA|EMA|Dual\s*MA)\b|\b(?:short\s*\/\s*long|fast\s*\/\s*slow)\s*(?:periods?|windows?)?\b)\s*(?:为|是|设为|:|：|=|[(（])?\s*(\d{1,3})\s*[/／]\s*(\d{1,3})(?!\s*%)/gi;
+      /(?:短长周期|短\s*[/／]\s*长周期|均线周期|均线参数|双均线(?:参数|周期)?|\b(?:SMA|EMA|Dual\s*MA)\b|\b(?:short\s*\/\s*long|fast\s*\/\s*slow)\s*(?:periods?|windows?)?\b)\s*(?:为|是|设为|:|：|=|[(（])?\s*([+−-]?\d{1,4}(?:\.\d+)?)\s*[/／]\s*([+−-]?\d{1,4}(?:\.\d+)?)(?!\s*%)/gi;
     for (const m of text.matchAll(pairPrefixRe)) {
       if (isContrasted(m.index ?? 0)) continue;
-      const s = parseIntClaim(m[1]);
-      const l = parseIntClaim(m[2]);
-      if (s !== null && l !== null && s >= 0 && l >= 0) {
+      const s = parseSignedNumClaim(m[1]);
+      const l = parseSignedNumClaim(m[2]);
+      if (s !== null && l !== null) {
         shortPeriodClaims.push(s);
         longPeriodClaims.push(l);
       }
     }
     const pairSuffixRe =
-      /(?<![\d/.-])(\d{1,3})\s*[/／]\s*(\d{1,3})\s*(?:日|天)?\s*(?:SMA|EMA|双均线|均线|MA\b|短长周期)/gi;
+      /(?<![\d/.-])([+−-]?\d{1,4}(?:\.\d+)?)\s*[/／]\s*([+−-]?\d{1,4}(?:\.\d+)?)\s*(?:日|天)?\s*(?:SMA|EMA|双均线|均线|MA\b|短长周期)/gi;
     for (const m of text.matchAll(pairSuffixRe)) {
       if (isContrasted(m.index ?? 0)) continue;
-      const s = parseIntClaim(m[1]);
-      const l = parseIntClaim(m[2]);
-      if (s !== null && l !== null && s >= 0 && l >= 0) {
+      const s = parseSignedNumClaim(m[1]);
+      const l = parseSignedNumClaim(m[2]);
+      if (s !== null && l !== null) {
         shortPeriodClaims.push(s);
         longPeriodClaims.push(l);
       }
@@ -2047,21 +2147,30 @@ export function auditReportTraceability(
           )
         ) {
           const nm =
-            /(?:¥|￥|\$|RMB|CNY)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万)?/i.exec(
+            /([+−-])?\s*(?:¥|￥|\$|RMB|CNY)?\s*([+−-]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(万)?/i.exec(
               valueCells,
             );
           if (nm) {
-            const rawV = parseNumClaim(nm[1]);
+            let rawV = parseSignedNumClaim(nm[2]);
             if (rawV !== null) {
-              initialCapitalClaims.push(nm[2] ? rawV * 10000 : rawV);
+              if ((nm[1] === "-" || nm[1] === "−") && rawV > 0) rawV = -rawV;
+              const labelWan = /[（(]\s*万元?\s*[)）]/.test(label);
+              initialCapitalClaims.push(
+                nm[3] || labelWan ? rawV * 10000 : rawV,
+              );
             }
           }
+        } else if (
+          /(?:佣金|手续费|commission)/i.test(label) &&
+          /(?:滑点|slippage)/i.test(label)
+        ) {
+          collectConfigClaimsFromText(`${label}：${valueCells}`);
         } else if (
           /(?:佣金|手续费|commission)/i.test(label) &&
           !/(?:总交易成本|total\s*transaction\s*cost)/i.test(label)
         ) {
           const cm =
-            /(?:(万分之|千分之)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％)?)/i.exec(
+            /(?:(万分之|千分之)\s*([+−-]?\d+(?:\.\d+)?)|([+−-]?\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％)?)/i.exec(
               valueCells,
             );
           if (cm) {
@@ -2072,7 +2181,7 @@ export function auditReportTraceability(
           }
         } else if (/(?:滑点|slippage)/i.test(label)) {
           const sm =
-            /(?:(万分之|千分之)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％)?)/i.exec(
+            /(?:(万分之|千分之)\s*([+−-]?\d+(?:\.\d+)?)|([+−-]?\d+(?:\.\d+)?)\s*(bps|bp|基点|%|％)?)/i.exec(
               valueCells,
             );
           if (sm) {
@@ -2092,20 +2201,20 @@ export function auditReportTraceability(
             label,
           )
         ) {
-          const pm = /(\d{1,3})/.exec(valueCells);
+          const pm = /([+−-]?\d{1,4}(?:\.\d+)?)/.exec(valueCells);
           if (pm) {
-            const v = parseIntClaim(pm[1]);
-            if (v !== null && v >= 0) shortPeriodClaims.push(v);
+            const v = parseSignedNumClaim(pm[1]);
+            if (v !== null) shortPeriodClaims.push(v);
           }
         } else if (
           /(?:长(?:期|均线)?周期|long\s*(?:ma\s*)?(?:period|window)|slow\s*(?:ma\s*)?(?:period|window))/i.test(
             label,
           )
         ) {
-          const pm = /(\d{1,3})/.exec(valueCells);
+          const pm = /([+−-]?\d{1,4}(?:\.\d+)?)/.exec(valueCells);
           if (pm) {
-            const v = parseIntClaim(pm[1]);
-            if (v !== null && v >= 0) longPeriodClaims.push(v);
+            const v = parseSignedNumClaim(pm[1]);
+            if (v !== null) longPeriodClaims.push(v);
           }
         } else if (/(?:均线类型|ma\s*type)/i.test(label)) {
           collectConfigClaimsFromText(`均线类型：${valueCells}`);
@@ -2999,8 +3108,15 @@ export function auditReportTraceability(
     );
   }
   if (executionTimingClaims.length > 0) {
-    const timingLabel = (t: "t1_close" | "t1_open"): string =>
-      t === "t1_open" ? "T+1 Open" : "T+1 Close";
+    const timingLabel = (t: string): string => {
+      if (t === "t1_open") return "T+1 Open";
+      if (t === "t1_close") return "T+1 Close";
+      const m = /^t(\d+)_(open|close)$/.exec(t);
+      if (m) return `T+${m[1]} ${m[2] === "open" ? "Open" : "Close"}`;
+      const mDay = /^t(\d+)$/.exec(t);
+      if (mDay) return `T+${mDay[1]}`;
+      return t;
+    };
     const expectedTiming = bt.config.executionTiming;
     const expectedLabel = timingLabel(expectedTiming);
     const wrongTiming = executionTimingClaims.find((t) => t !== expectedTiming);
